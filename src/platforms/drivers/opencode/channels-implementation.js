@@ -8,7 +8,8 @@ const {
   setChannelsConfig,
   clearManagedChannelConfig,
   readConfig,
-  selectConfigPath
+  selectConfigPath,
+  isProxyConfig
 } = require('./native-config-implementation');
 const { normalizeGatewaySourceType } = require('../../../shared/proxy-utils');
 const { normalizeChannelModelDefinitions, SUPPORTED_INPUT_TYPES } = require('../../../shared/channel-model-metadata');
@@ -130,6 +131,10 @@ function sanitizeOpenCodeProviderId(value) {
     || 'channel';
 }
 
+function stripManagedProviderPrefix(value) {
+  return String(value || '').trim().replace(/^ctx-/i, '');
+}
+
 function getOpenCodeProxyRunning() {
   const { getOpenCodeProxyStatus } = require('./proxy-implementation');
   return Boolean(getOpenCodeProxyStatus()?.running);
@@ -143,7 +148,12 @@ function isChannelCurrentDefault(channel = {}) {
     const config = readConfig(selectConfigPath());
     const providerId = getCurrentOpenCodeProviderId(config);
     if (!providerId) return false;
-    return providerId === sanitizeOpenCodeProviderId(channel.providerKey || channel.name || '');
+    const source = channel.providerKey || channel.name || '';
+    const providerIds = [
+      sanitizeOpenCodeProviderId(source),
+      sanitizeOpenCodeProviderId(stripManagedProviderPrefix(source))
+    ];
+    return providerIds.includes(providerId);
   } catch (_) {
     return false;
   }
@@ -169,6 +179,21 @@ function syncManagedChannelConfig(channels = [], preferredChannel = null) {
   });
 
   return preferred || enabledChannels[0];
+}
+
+/**
+ * 关闭动态切换后把原生配置恢复为全部已启用渠道的直连模式。
+ * 仅在当前配置仍指向本地代理时执行，避免无谓覆盖用户的原生配置。
+ */
+function restoreManagedChannelConfig() {
+  if (!isProxyConfig()) {
+    return null;
+  }
+  const data = loadChannels();
+  const channels = data.channels || [];
+  // 不传 preferred：当前 model 若已被用户手动指向原生 provider，保持不动；
+  // 只有仍指向受管网关（或不存在）时才由 setChannelsConfig 迁移到直连 provider。
+  return syncManagedChannelConfig(channels, null);
 }
 
 // 保存渠道数据
@@ -509,9 +534,11 @@ function findOpenCodeExistingByProvider(channels = [], providerId = '', baseUrl 
   const normalizedProviderId = sanitizeOpenCodeProviderId(providerId);
   const url = String(baseUrl || '').trim();
   return channels.find(channel => {
+    const source = channel.providerKey || '';
     const providerKeys = [
       channel.providerKey,
       sanitizeOpenCodeProviderId(channel.providerKey),
+      sanitizeOpenCodeProviderId(stripManagedProviderPrefix(source)),
       sanitizeOpenCodeProviderId(channel.name)
     ].filter(Boolean);
     return providerKeys.includes(providerId) || providerKeys.includes(normalizedProviderId);
@@ -720,6 +747,7 @@ module.exports = {
   getEnabledChannels,
   saveChannelOrder,
   applyChannelToSettings,
+  restoreManagedChannelConfig,
   getEffectiveApiKey,
   getEffectiveApiKeyCandidates,
   disableAllChannels,

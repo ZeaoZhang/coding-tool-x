@@ -16,8 +16,13 @@ describe('opencode Proxy Driver', () => {
 });
 
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const PROXY_PATH = require.resolve('../../../../src/platforms/drivers/opencode/proxy-implementation');
+const NATIVE_CONFIG_PATH = require.resolve('../../../../src/platforms/drivers/opencode/native-config-implementation');
+const CHANNEL_SYNC_UTILS_PATH = require.resolve('../../../../src/server/services/channel-sync-utils');
 const HTTP_PROXY_PATH = require.resolve('http-proxy');
 const CONFIG_LOADER_PATH = require.resolve('../../../../src/config/loader');
 const PATHS_PATH = require.resolve('../../../../src/config/paths');
@@ -38,7 +43,9 @@ let proxyImplementation;
 let proxyEvents;
 let allocationOptions;
 let channels;
+let channelsStub;
 let originalModules;
+let realRestoreTemps;
 
 function stub(modulePath, exports) {
   if (!originalModules.has(modulePath)) {
@@ -103,8 +110,60 @@ function getModels(port) {
   });
 }
 
+function installRealChannelRestoration() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-proxy-native-'));
+  realRestoreTemps.push(root);
+  const configDir = path.join(root, 'config');
+  const channelsFile = path.join(root, 'opencode-channels.json');
+  fs.mkdirSync(configDir, { recursive: true });
+
+  stub(PATHS_PATH, {
+    PATHS: {
+      channels: {
+        opencode: channelsFile,
+        codex: path.join(root, 'codex-channels.json')
+      }
+    },
+    NATIVE_PATHS: { opencode: { config: configDir } },
+    ensureStorageDirMigrated: vi.fn(),
+    getPlatformStatePath: vi.fn(() => null)
+  });
+  delete require.cache[NATIVE_CONFIG_PATH];
+  delete require.cache[CHANNEL_SYNC_UTILS_PATH];
+  delete require.cache[OPENCODE_CHANNELS_PATH];
+
+  const nativeConfig = require(NATIVE_CONFIG_PATH);
+  nativeConfig.configure({ pathContext: { customized: true, native: { config: configDir } } });
+  const realChannels = require(OPENCODE_CHANNELS_PATH);
+  channelsStub.restoreManagedChannelConfig = realChannels.restoreManagedChannelConfig;
+
+  return {
+    configDir,
+    channelsFile,
+    configPath: path.join(configDir, 'opencode.json'),
+    writeChannels(channels) {
+      fs.writeFileSync(channelsFile, JSON.stringify({ channels }, null, 2), 'utf8');
+    }
+  };
+}
+
+function channelDefinition(overrides = {}) {
+  return {
+    id: 'alpha',
+    name: 'Alpha',
+    providerKey: 'alpha',
+    baseUrl: 'https://alpha.example.com/v1',
+    apiKey: 'channel-key',
+    enabled: true,
+    model: 'gpt-4o',
+    models: [{ id: 'gpt-4o' }],
+    ...overrides
+  };
+}
+
 beforeEach(async () => {
   originalModules = new Map();
+  realRestoreTemps = [];
   proxyEvents = {};
   allocationOptions = null;
   channels = [
@@ -114,10 +173,12 @@ beforeEach(async () => {
 
   stub(CONFIG_LOADER_PATH, { loadConfig: vi.fn(() => ({ ports: { opencodeProxy: 0 } })) });
   stub(PATHS_PATH, { PATHS: {}, ensureStorageDirMigrated: vi.fn() });
-  stub(OPENCODE_CHANNELS_PATH, {
+  channelsStub = {
     getEnabledChannels: vi.fn(() => channels),
-    getEffectiveApiKey: vi.fn(async channel => channel.apiKey)
-  });
+    getEffectiveApiKey: vi.fn(async channel => channel.apiKey),
+    restoreManagedChannelConfig: vi.fn(() => channels[0] || null)
+  };
+  stub(OPENCODE_CHANNELS_PATH, channelsStub);
   stub(CHANNEL_SCHEDULER_PATH, {
     allocateChannel: vi.fn(async (options) => {
       allocationOptions = options;
@@ -143,6 +204,7 @@ beforeEach(async () => {
     fetchModelsFromProvider: vi.fn(async () => ({ models: [] }))
   });
   stub(PROXY_UTILS_PATH, {
+    ...require(PROXY_UTILS_PATH),
     redirectModel: model => model,
     resolveTargetUrl: (baseUrl, requestPath) => `${baseUrl}${requestPath}`,
     isChatCompletionsPath: vi.fn(() => false),
@@ -173,12 +235,17 @@ beforeEach(async () => {
 afterEach(async () => {
   await proxyImplementation?.stopOpenCodeProxyServer?.();
   delete require.cache[PROXY_PATH];
+  delete require.cache[NATIVE_CONFIG_PATH];
+  delete require.cache[CHANNEL_SYNC_UTILS_PATH];
   for (const [modulePath, previous] of originalModules) {
     if (previous) {
       require.cache[modulePath] = previous;
     } else {
       delete require.cache[modulePath];
     }
+  }
+  for (const tempDir of realRestoreTemps || []) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
@@ -267,4 +334,120 @@ test('serves the aggregated model list locally instead of proxying it', async ()
   expect(JSON.parse(response.body)).toEqual({ object: 'list', data: [] });
   expect(scheduler.allocateChannel).not.toHaveBeenCalled();
   expect(web).not.toHaveBeenCalled();
+});
+
+test('restores direct channel config when the proxy stops', async () => {
+  const port = await getFreePort();
+  await proxyImplementation.startOpenCodeProxyServer({ port });
+
+  const stopped = await proxyImplementation.stopOpenCodeProxyServer();
+
+  expect(channelsStub.restoreManagedChannelConfig).toHaveBeenCalledTimes(1);
+  expect(stopped).toMatchObject({ success: true, restored: 'channel-a' });
+});
+
+test('keeps the gateway running when direct configuration restoration fails', async () => {
+  const port = await getFreePort();
+  await proxyImplementation.startOpenCodeProxyServer({ port });
+  channelsStub.restoreManagedChannelConfig.mockImplementationOnce(() => {
+    throw new Error('native configuration is not writable');
+  });
+
+  await expect(proxyImplementation.stopOpenCodeProxyServer()).rejects.toThrow('native configuration is not writable');
+  expect(proxyImplementation.getOpenCodeProxyStatus()).toMatchObject({ running: true, port });
+  expect((await getModels(port)).statusCode).toBe(200);
+});
+
+test.each([
+  ['openai', 'http://127.0.0.1:1234/v1', 'lm-studio-key'],
+  ['ctx-proxy', 'http://127.0.0.1:11434/v1', 'ollama-key']
+])('idle stop leaves user-owned local %s providers untouched', async (providerId, baseURL, apiKey) => {
+  const ctx = installRealChannelRestoration();
+  const original = {
+    model: `${providerId}/local-model`,
+    small_model: `${providerId}/local-small`,
+    provider: {
+      [providerId]: {
+        options: { baseURL, apiKey },
+        models: { 'local-model': { name: 'local-model' } }
+      }
+    }
+  };
+  fs.writeFileSync(ctx.configPath, JSON.stringify(original, null, 2), 'utf8');
+  ctx.writeChannels([channelDefinition()]);
+
+  await proxyImplementation.stopOpenCodeProxyServer();
+
+  expect(JSON.parse(fs.readFileSync(ctx.configPath, 'utf8'))).toEqual(original);
+});
+
+test('idle stop preserves a manually selected user provider when stale proxy providers are removed', async () => {
+  const ctx = installRealChannelRestoration();
+  fs.writeFileSync(ctx.configPath, JSON.stringify({
+    model: 'my-local/qwen',
+    small_model: 'my-local/qwen-small',
+    provider: {
+      'my-local': {
+        options: { baseURL: 'http://127.0.0.1:1234/v1', apiKey: 'lm-key' },
+        models: { qwen: { name: 'qwen' } }
+      },
+      'ctx-stale': {
+        options: { baseURL: 'http://127.0.0.1:20091/v1', apiKey: 'PROXY_KEY' },
+        models: { 'stale-model': { name: 'stale-model' } }
+      }
+    }
+  }, null, 2), 'utf8');
+  ctx.writeChannels([channelDefinition()]);
+
+  await proxyImplementation.stopOpenCodeProxyServer();
+  const config = JSON.parse(fs.readFileSync(ctx.configPath, 'utf8'));
+
+  expect(config.model).toBe('my-local/qwen');
+  expect(config.small_model).toBe('my-local/qwen-small');
+  expect(config.provider['my-local'].options).toEqual({
+    baseURL: 'http://127.0.0.1:1234/v1',
+    apiKey: 'lm-key'
+  });
+  expect(config.provider['ctx-stale']).toBeUndefined();
+  expect(config.provider.alpha).toEqual(expect.objectContaining({
+    __ctx_managed__: true,
+    options: {
+      baseURL: 'https://alpha.example.com/v1',
+      apiKey: 'channel-key'
+    }
+  }));
+});
+
+test.each(['ctx-proxy', 'openai'])('idle stop restores direct config for genuine managed %s gateways', async (providerId) => {
+  const ctx = installRealChannelRestoration();
+  fs.writeFileSync(ctx.configPath, JSON.stringify({
+    model: `${providerId}/gpt-4o`,
+    small_model: `${providerId}/gpt-4o`,
+    provider: {
+      [providerId]: {
+        options: { baseURL: 'http://127.0.0.1:20091/v1', apiKey: 'PROXY_KEY' },
+        models: { 'gpt-4o': { name: 'gpt-4o' } }
+      },
+      manual: {
+        options: { baseURL: 'https://manual.example.com/v1', apiKey: 'manual-key' }
+      }
+    }
+  }, null, 2), 'utf8');
+  ctx.writeChannels([channelDefinition()]);
+
+  await proxyImplementation.stopOpenCodeProxyServer();
+  const config = JSON.parse(fs.readFileSync(ctx.configPath, 'utf8'));
+
+  expect(config.provider[providerId]).toBeUndefined();
+  expect(config.provider.manual).toEqual({
+    options: { baseURL: 'https://manual.example.com/v1', apiKey: 'manual-key' }
+  });
+  expect(config.provider.alpha).toEqual(expect.objectContaining({
+    options: {
+      baseURL: 'https://alpha.example.com/v1',
+      apiKey: 'channel-key'
+    }
+  }));
+  expect(config.model).toBe('alpha/gpt-4o');
+  expect(config.small_model).toBeUndefined();
 });

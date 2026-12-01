@@ -13,7 +13,8 @@ const { recordSuccess, recordFailure } = require('../../../server/services/chann
 const { loadConfig } = require('../../../config/loader');
 const { PATHS, ensureStorageDirMigrated } = require('../../../config/paths');
 const { saveProxyStartTime, clearProxyStartTime, getProxyStartTime, getProxyRuntime } = require('../../../server/services/proxy-runtime');
-const { getEnabledChannels, getEffectiveApiKey } = require('./channels-implementation');
+const channelsImplementation = require('./channels-implementation');
+const { getEnabledChannels, getEffectiveApiKey } = channelsImplementation;
 const { persistProxyRequestSnapshot, loadClaudeRequestTemplate } = require('../../../server/services/request-logger');
 const { probeModelAvailability, fetchModelsFromProvider } = require('../../../server/services/model-detector');
 const {
@@ -3351,20 +3352,26 @@ async function startOpenCodeProxyServer(options = {}) {
 async function stopOpenCodeProxyServer(options = {}) {
   // options.clearStartTime - 是否清除启动时间（默认 true）
   const clearStartTime = options.clearStartTime !== false;
-
-  if (!proxyServer) {
-    return { success: true, message: 'OpenCode proxy server not running' };
-  }
+  const restored = channelsImplementation.restoreManagedChannelConfig();
 
   requestMetadata = new WeakMap();
+
+  if (!proxyServer) {
+    if (clearStartTime) {
+      clearProxyStartTime('opencode');
+    }
+    return {
+      success: true,
+      message: 'OpenCode proxy server not running',
+      restored: restored ? (restored.id || restored.name || true) : null
+    };
+  }
 
   const shutdownTimer = expediteServerShutdown(proxyServer, { forceAfterMs: options.forceAfterMs });
 
   return new Promise((resolve) => {
     proxyServer.close(() => {
-      if (shutdownTimer) {
-        clearTimeout(shutdownTimer);
-      }
+      clearTimeout(shutdownTimer);
       console.log('OpenCode proxy server stopped');
 
       // 清除代理启动时间（仅当明确要求时）
@@ -3376,7 +3383,11 @@ async function stopOpenCodeProxyServer(options = {}) {
       proxyApp = null;
       const stoppedPort = currentPort;
       currentPort = null;
-      resolve({ success: true, port: stoppedPort });
+      resolve({
+        success: true,
+        port: stoppedPort,
+        restored: restored ? (restored.id || restored.name || true) : null
+      });
     });
   });
 }

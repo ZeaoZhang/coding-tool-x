@@ -31,6 +31,7 @@ let setChannelsConfig;
 let clearManagedChannelConfig;
 let readConfig;
 let selectConfigPath;
+let isProxyConfig;
 let getOpenCodeProxyStatus;
 let service;
 
@@ -42,6 +43,7 @@ function injectStubs() {
   clearManagedChannelConfig = vi.fn();
   readConfig             = vi.fn(() => ({}));
   selectConfigPath       = vi.fn(() => path.join(testDir, 'opencode.json'));
+  isProxyConfig          = vi.fn(() => false);
   getOpenCodeProxyStatus = vi.fn(() => ({ running: false }));
 
   require.cache[PATHS_MODULE] = {
@@ -75,7 +77,8 @@ function injectStubs() {
       setChannelsConfig,
       clearManagedChannelConfig,
       readConfig,
-      selectConfigPath
+      selectConfigPath,
+      isProxyConfig
     }
   };
 
@@ -472,6 +475,41 @@ describe('applyChannelToSettings', () => {
     expect(setChannelsConfig).toHaveBeenCalledWith(
       [expect.objectContaining({ id: channel.id })],
       { preferredChannelId: channel.id }
+    );
+  });
+});
+
+// ─── restoreManagedChannelConfig ─────────────────────────────────────────────
+
+describe('restoreManagedChannelConfig', () => {
+  it('does not touch native config when there is no managed gateway evidence', () => {
+    const ch = service.createChannel('Local', 'http://127.0.0.1:1234/v1', 'local-key', {
+      model: 'local-model'
+    });
+    setChannelsConfig.mockClear();
+    clearManagedChannelConfig.mockClear();
+    isProxyConfig.mockReturnValue(false);
+
+    const restored = service.restoreManagedChannelConfig();
+
+    expect(restored).toBeNull();
+    expect(ch.id).toBeTruthy();
+    expect(setChannelsConfig).not.toHaveBeenCalled();
+    expect(clearManagedChannelConfig).not.toHaveBeenCalled();
+  });
+
+  it('restores direct providers without forcing a preferred channel when gateway evidence exists', () => {
+    const ch = service.createChannel('Remote', 'https://remote.example/v1', 'remote-key', {
+      model: 'gpt-4o'
+    });
+    setChannelsConfig.mockClear();
+    isProxyConfig.mockReturnValue(true);
+
+    service.restoreManagedChannelConfig();
+
+    expect(setChannelsConfig).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: ch.id, baseUrl: 'https://remote.example/v1' })],
+      { preferredChannelId: null }
     );
   });
 });

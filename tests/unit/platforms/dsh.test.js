@@ -1673,6 +1673,235 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     ]);
   });
 
+  test('stopping the managed proxy restores direct provider refs and keeps unrelated providers and credentials', async () => {
+    tempHome = makeTempHome();
+    const paths = dshPaths(tempHome);
+    const state = {
+      channels: path.join(tempHome, 'channels.json'),
+      activeChannel: path.join(tempHome, 'active-channel.json'),
+      proxyRuntime: path.join(tempHome, 'dsh-proxy.json')
+    };
+    const { readYamlFile } = require('../../../src/platforms/drivers/dsh/common');
+    fs.writeFileSync(paths.settings, [
+      'llm-pi-ai:',
+      '  providers:',
+      '    vendor-native:',
+      '      displayName: Vendor Native',
+      '      api: openai-completions',
+      '      baseURL: https://vendor.example/v1',
+      '      apiKeyEnv: VENDOR_KEY',
+      '      models:',
+      '        - id: vendor-model',
+      '    ctx-user-owned:',
+      '      displayName: User Owned',
+      '      api: openai-completions',
+      '      baseURL: https://owned.example/v1',
+      '      apiKeyEnv: CTX_OWNED_KEY',
+      '      models:',
+      '        - id: owned-model',
+      'agent-default-model:',
+      '  provider: vendor-native',
+      '  model: vendor-model',
+      '  reasoningEffort: high',
+      'logging:',
+      '  level: info',
+      ''
+    ].join('\n'), 'utf8');
+    fs.writeFileSync(paths.credentials, [
+      'version: 1',
+      'refs:',
+      '  VENDOR_KEY: sk-vendor',
+      '  CTX_OWNED_KEY: sk-owned',
+      'records: {}',
+      ''
+    ].join('\n'), { encoding: 'utf8', mode: 0o600 });
+
+    const channelDriver = createChannelDriver({ paths });
+    const createRequest = body => channelDriver.create({
+      body,
+      route: { capability: 'channels', operation: 'create' }
+    });
+    createRequest({
+      name: 'Primary',
+      providerKey: 'primary',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-primary'
+    });
+    createRequest({
+      name: 'Backup',
+      providerKey: 'backup',
+      baseUrl: 'https://backup.example.com/v1',
+      model: 'deepseek-reasoner',
+      apiKey: 'sk-backup'
+    });
+
+    const proxyDriver = createProxyDriver({
+      paths,
+      pathContext: { native: paths, customized: true, state }
+    });
+    expect((await proxyDriver.start({ port: 0 })).status).toBe('ok');
+    expect(fs.readFileSync(paths.settings, 'utf8')).toContain('ctx-dsh-proxy');
+
+    const stopped = await proxyDriver.stop();
+    expect(stopped.status).toBe('ok');
+
+    const settings = readYamlFile(paths.settings, {});
+    const providers = settings['llm-pi-ai'].providers;
+    expect(Object.keys(providers).sort()).toEqual(['backup', 'ctx-user-owned', 'primary', 'vendor-native']);
+    expect(providers).not.toHaveProperty('ctx-dsh-proxy');
+    expect(providers.primary).toEqual(expect.objectContaining({
+      baseURL: 'https://api.example.com/v1',
+      apiKeyEnv: 'CTX_DSH_PRIMARY_API_KEY'
+    }));
+    expect(providers.backup).toEqual(expect.objectContaining({
+      baseURL: 'https://backup.example.com/v1'
+    }));
+    expect(JSON.stringify(providers)).not.toContain('127.0.0.1');
+    expect(settings['agent-default-model']).toEqual(expect.objectContaining({
+      provider: 'primary',
+      model: 'deepseek-chat',
+      reasoningEffort: 'high'
+    }));
+    expect(settings.logging).toEqual({ level: 'info' });
+
+    const refs = readYamlFile(paths.credentials, {}).refs;
+    expect(refs).toEqual(expect.objectContaining({
+      VENDOR_KEY: 'sk-vendor',
+      CTX_OWNED_KEY: 'sk-owned',
+      CTX_DSH_PRIMARY_API_KEY: 'sk-primary',
+      CTX_DSH_BACKUP_API_KEY: 'sk-backup'
+    }));
+
+    expect(channelDriver.current({}).data).toEqual(expect.objectContaining({
+      providerKey: 'primary',
+      model: 'deepseek-chat'
+    }));
+  });
+
+  test('re-enabling a channel restores its direct provider and becomes the default model', () => {
+    tempHome = makeTempHome();
+    const paths = dshPaths(tempHome);
+    const { readYamlFile } = require('../../../src/platforms/drivers/dsh/common');
+    const channelDriver = createChannelDriver({ paths });
+    const createRequest = body => channelDriver.create({
+      body,
+      route: { capability: 'channels', operation: 'create' }
+    });
+    createRequest({
+      name: 'Primary',
+      providerKey: 'primary',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-primary'
+    });
+    const backup = createRequest({
+      name: 'Backup',
+      providerKey: 'backup',
+      baseUrl: 'https://backup.example.com/v1',
+      model: 'deepseek-reasoner',
+      apiKey: 'sk-backup'
+    });
+
+    channelDriver.update({
+      params: { channelId: backup.data.channel.id },
+      body: { enabled: false, apiKey: '[REDACTED]' },
+      route: { capability: 'channels', operation: 'update' }
+    });
+    let settings = readYamlFile(paths.settings, {});
+    expect(settings['llm-pi-ai'].providers).not.toHaveProperty('backup');
+    expect(settings['agent-default-model']).toEqual(expect.objectContaining({ provider: 'primary' }));
+
+    channelDriver.update({
+      params: { channelId: backup.data.channel.id },
+      body: { enabled: true, apiKey: '[REDACTED]' },
+      route: { capability: 'channels', operation: 'update' }
+    });
+    settings = readYamlFile(paths.settings, {});
+    expect(settings['llm-pi-ai'].providers.backup).toEqual(expect.objectContaining({
+      baseURL: 'https://backup.example.com/v1',
+      apiKeyEnv: 'CTX_DSH_BACKUP_API_KEY'
+    }));
+    expect(settings['agent-default-model']).toEqual(expect.objectContaining({
+      provider: 'backup',
+      model: 'deepseek-reasoner'
+    }));
+  });
+
+  test('restores direct providers into the active DSH profile and keeps unrelated ones', async () => {
+    tempHome = makeTempHome();
+    const paths = dshPaths(tempHome);
+    const { readYamlFile } = require('../../../src/platforms/drivers/dsh/common');
+    const { patchPath } = writeProfileFixture(tempHome, 'desktop', {
+      'vendor-owned': {
+        displayName: 'Vendor Owned',
+        api: 'openai-completions',
+        baseURL: 'https://vendor.example/v1',
+        apiKeyEnv: 'VENDOR_KEY',
+        models: [{ id: 'vendor-model' }]
+      }
+    }, { provider: 'vendor-owned', model: 'vendor-model' });
+    writeJson(paths.credentials, {
+      version: 1,
+      refs: { VENDOR_KEY: 'sk-vendor' },
+      records: {}
+    });
+    const state = {
+      channels: path.join(tempHome, 'channels.json'),
+      activeChannel: path.join(tempHome, 'active-channel.json'),
+      proxyRuntime: path.join(tempHome, 'dsh-proxy.json')
+    };
+    const channelDriver = createChannelDriver({ paths });
+    const createRequest = body => channelDriver.create({
+      body,
+      route: { capability: 'channels', operation: 'create' }
+    });
+    createRequest({
+      name: 'Primary',
+      providerKey: 'primary',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-primary'
+    });
+    createRequest({
+      name: 'Backup',
+      providerKey: 'backup',
+      baseUrl: 'https://backup.example.com/v1',
+      model: 'deepseek-reasoner',
+      apiKey: 'sk-backup'
+    });
+
+    const proxyDriver = createProxyDriver({
+      paths,
+      pathContext: { native: paths, customized: true, state }
+    });
+    expect((await proxyDriver.start({ port: 0 })).status).toBe('ok');
+    expect(fs.readFileSync(patchPath, 'utf8')).toContain('ctx-dsh-proxy');
+
+    expect((await proxyDriver.stop()).status).toBe('ok');
+
+    const document = readYamlFile(patchPath, []);
+    const providers = findPatchEntry(document, 'llm-pi-ai').config.providers;
+    expect(Object.keys(providers).sort()).toEqual(['backup', 'primary', 'vendor-owned']);
+    expect(providers).not.toHaveProperty('ctx-dsh-proxy');
+    expect(providers.primary).toEqual(expect.objectContaining({
+      baseURL: 'https://api.example.com/v1'
+    }));
+    expect(providers['vendor-owned']).toEqual(expect.objectContaining({
+      baseURL: 'https://vendor.example/v1'
+    }));
+    expect(findPatchEntry(document, 'agent-default-model').config).toEqual(expect.objectContaining({
+      provider: 'primary',
+      model: 'deepseek-chat'
+    }));
+    expect(readYamlFile(paths.credentials, {}).refs).toEqual(expect.objectContaining({
+      VENDOR_KEY: 'sk-vendor',
+      CTX_DSH_PRIMARY_API_KEY: 'sk-primary',
+      CTX_DSH_BACKUP_API_KEY: 'sk-backup'
+    }));
+    expect(fs.existsSync(paths.settings)).toBe(false);
+  });
+
   test('removes a deleted channel provider while the managed proxy is active', async () => {
     tempHome = makeTempHome();
     const paths = dshPaths(tempHome);

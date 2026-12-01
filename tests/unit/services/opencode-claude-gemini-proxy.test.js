@@ -111,6 +111,7 @@ beforeEach(async () => {
   stub(PATHS_PATH, { PATHS: { requestSnapshots: { opencode: path.join('/tmp', 'opencode-test.jsonl') } } });
   stub(CONFIG_LOADER_PATH, { loadConfig: () => ({ ports: { opencodeProxy: 0 } }) });
   stub(OPENCODE_CHANNELS_PATH, {
+    restoreManagedChannelConfig: vi.fn(),
     getEnabledChannels: () => [_channelConfig],
     getEffectiveApiKey: async () => 'upstream-secret'
   });

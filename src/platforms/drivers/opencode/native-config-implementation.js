@@ -95,9 +95,156 @@ function sanitizeProviderKey(name) {
     || 'channel';
 }
 
+/**
+ * 直连 provider 使用用户渠道的原始标识；旧版本写入的 ctx- 前缀是受管标记，
+ * 迁移时去掉，但只作用于渠道自身的 providerKey，不碰用户原生 provider 名称。
+ */
+function stripManagedProviderPrefix(value) {
+  return String(value || '').trim().replace(/^ctx-/i, '');
+}
+
+function sanitizeDirectProviderKey(name) {
+  return sanitizeProviderKey(stripManagedProviderPrefix(name));
+}
+
+function splitModelReference(value) {
+  const raw = String(value || '').trim();
+  const slashIndex = raw.indexOf('/');
+  if (slashIndex < 0) {
+    return { providerId: '', modelId: raw, variant: '' };
+  }
+  const providerId = raw.slice(0, slashIndex).trim();
+  const rest = raw.slice(slashIndex + 1).trim();
+  const variantIndex = rest.indexOf('#');
+  return {
+    providerId,
+    modelId: variantIndex >= 0 ? rest.slice(0, variantIndex) : rest,
+    variant: variantIndex >= 0 ? rest.slice(variantIndex) : ''
+  };
+}
+
+/**
+ * 解析受管模型引用。仅改写指向受管 provider 的引用：
+ * - 旧 ctx-* 受管 provider 映射到新的原生 provider；
+ * - provider 仍在写入列表中时保留模型（模型失效则回退默认模型）；
+ * - provider 已被移除时删除该引用，避免悬空 selector；
+ * - 非受管 provider 的引用原样保留。
+ */
+function resolveManagedModelReference(value, context = {}) {
+  const raw = String(value || '').trim();
+  const { providerId, modelId, variant } = splitModelReference(raw);
+  if (!providerId) {
+    return { value: raw, changed: false, remove: false };
+  }
+
+  const writtenByKey = context.writtenByKey || new Map();
+  const providerKeyMap = context.providerKeyMap || new Map();
+  const removedProviderKeys = context.removedProviderKeys || [];
+  const normalizedProviderId = providerId.toLowerCase();
+  const targetProviderId = providerKeyMap.get(providerId)
+    || providerKeyMap.get(normalizedProviderId)
+    || providerId;
+  const written = writtenByKey.get(targetProviderId)
+    || writtenByKey.get(targetProviderId.toLowerCase());
+
+  if (written) {
+    const outputProviderId = written.providerKey || targetProviderId;
+    const modelIds = Array.isArray(written.modelIds) ? written.modelIds : [];
+    const matched = modelIds.find(id => String(id).toLowerCase() === modelId.toLowerCase());
+    const targetModelId = matched || written.defaultModel || modelIds[0] || '';
+    if (!targetModelId) {
+      return { value: raw, changed: false, remove: true };
+    }
+    const nextValue = `${outputProviderId}/${targetModelId}${variant}`;
+    return { value: nextValue, changed: nextValue !== raw, remove: false };
+  }
+
+  if (removedProviderKeys.includes(providerId)
+    || removedProviderKeys.includes(normalizedProviderId)) {
+    return { value: raw, changed: true, remove: true };
+  }
+
+  return { value: raw, changed: false, remove: false };
+}
+
+function applyManagedModelReferences(config, context = {}) {
+  if (!config || typeof config !== 'object') return;
+
+  if (Object.prototype.hasOwnProperty.call(config, 'small_model')) {
+    const resolved = resolveManagedModelReference(config.small_model, context);
+    if (resolved.remove) {
+      delete config.small_model;
+    } else if (resolved.changed) {
+      config.small_model = resolved.value;
+    }
+  }
+
+  ['agent', 'agents', 'command', 'commands'].forEach((key) => {
+    const group = config[key];
+    if (!group || typeof group !== 'object' || Array.isArray(group)) return;
+    Object.values(group).forEach((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+      if (!Object.prototype.hasOwnProperty.call(entry, 'model')) return;
+      const resolved = resolveManagedModelReference(entry.model, context);
+      if (resolved.remove) {
+        delete entry.model;
+      } else if (resolved.changed) {
+        entry.model = resolved.value;
+      }
+    });
+  });
+
+  applyManagedProviderLists(config, context);
+}
+
+function applyManagedProviderLists(config, context = {}) {
+  const providerKeyMap = context.providerKeyMap || new Map();
+  const removedProviderKeys = context.removedProviderKeys || [];
+  if (providerKeyMap.size === 0 && removedProviderKeys.length === 0) return;
+
+  ['enabled_providers', 'disabled_providers'].forEach((key) => {
+    const list = config[key];
+    if (!Array.isArray(list)) return;
+    const nextList = [];
+    list.forEach((value) => {
+      const id = String(value || '').trim();
+      if (!id) return;
+      const normalized = id.toLowerCase();
+      const mapped = providerKeyMap.get(id) || providerKeyMap.get(normalized);
+      if (mapped) {
+        if (!nextList.includes(mapped)) nextList.push(mapped);
+        return;
+      }
+      if (context.writtenByKey?.has(id) || context.writtenByKey?.has(normalized)) {
+        if (!nextList.includes(id)) nextList.push(id);
+        return;
+      }
+      if (removedProviderKeys.includes(id) || removedProviderKeys.includes(normalized)) return;
+      if (!nextList.includes(id)) nextList.push(id);
+    });
+    if (nextList.length === 0) {
+      delete config[key];
+    } else {
+      config[key] = nextList;
+    }
+  });
+}
+
+function isLoopbackHostname(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
 function isLocalProxyBaseUrl(url) {
   const value = String(url || '').trim();
-  return value.includes('127.0.0.1') || value.includes('localhost');
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && isLoopbackHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function isLegacyProxyProvider(provider) {
@@ -193,18 +340,20 @@ function buildModelsMap(models = [], fallbackModel = '') {
 }
 
 function resolveProxyBaseUrl(config) {
-  if (config?.provider?.[PROXY_PROVIDER_ID]?.options?.baseURL) {
-    return config.provider[PROXY_PROVIDER_ID].options.baseURL;
+  if (!config?.provider || typeof config.provider !== 'object') {
+    return '';
   }
-  if (config?.provider?.[LEGACY_PROVIDER_ID]?.options?.baseURL) {
-    return config.provider[LEGACY_PROVIDER_ID].options.baseURL;
+
+  const currentProviderId = splitModelReference(config.model).providerId;
+  const candidates = [];
+  if (currentProviderId && config.provider[currentProviderId]) {
+    candidates.push(config.provider[currentProviderId]);
   }
-  // Check per-channel managed providers
-  if (config?.provider && typeof config.provider === 'object') {
-    for (const p of Object.values(config.provider)) {
-      if (isManagedProxyProvider(p) && p?.options?.baseURL) {
-        return p.options.baseURL;
-      }
+  candidates.push(...Object.values(config.provider));
+
+  for (const provider of candidates) {
+    if (isManagedProxyProvider(provider) && provider?.options?.baseURL) {
+      return provider.options.baseURL;
     }
   }
   return '';
@@ -275,13 +424,20 @@ function clearManagedModelRef(config, removedProviderKeys = []) {
     return;
   }
 
-  if (isOldManagedModelRef(modelRef)) {
+  const { providerId } = splitModelReference(modelRef);
+  if (!providerId) {
+    return;
+  }
+
+  if (removedProviderKeys.includes(providerId)
+    || removedProviderKeys.includes(providerId.toLowerCase())) {
     delete config.model;
     return;
   }
 
-  const providerId = modelRef.includes('/') ? modelRef.split('/')[0] : '';
-  if (providerId && removedProviderKeys.includes(providerId)) {
+  // 仅在没有对应 provider 定义时把旧代理前缀视为悬空引用；用户自建的
+  // ctx-proxy/openai provider 仍然存在时必须保留其顶层模型选择。
+  if (isOldManagedModelRef(modelRef) && !config?.provider?.[providerId]) {
     delete config.model;
   }
 }
@@ -461,7 +617,7 @@ function setProxyConfig(proxyPort, options = {}) {
 }
 
 function resolveManagedProviderKey(providers = {}, channel = {}) {
-  const baseProviderKey = sanitizeProviderKey(channel.providerKey || channel.name || 'ctx-channel');
+  const baseProviderKey = sanitizeDirectProviderKey(channel.providerKey || channel.name || 'ctx-channel');
   let providerKey = baseProviderKey;
   let suffix = 2;
   while (providers[providerKey] && !isManagedChannelProvider(providers[providerKey])) {
@@ -505,8 +661,17 @@ function setChannelConfig(channel = {}) {
     next.provider = {};
   }
 
+  const rawProviderKey = sanitizeProviderKey(channel.providerKey || channel.name || '');
   const providerKey = resolveManagedProviderKey(next.provider, channel);
   const { modelsMap, modelIds, defaultModel } = buildManagedChannelModels(channel);
+
+  const removedProviderKeys = [];
+  for (const legacyKey of new Set([rawProviderKey, `ctx-${sanitizeDirectProviderKey(channel.providerKey || channel.name || '')}`])) {
+    if (legacyKey !== providerKey && isManagedChannelProvider(next.provider[legacyKey])) {
+      delete next.provider[legacyKey];
+      removedProviderKeys.push(legacyKey);
+    }
+  }
 
   next.provider[providerKey] = buildManagedProviderEntry(channel, providerKey, { modelsMap });
 
@@ -516,6 +681,16 @@ function setChannelConfig(channel = {}) {
   } else {
     clearManagedModelRef(next, [providerKey]);
   }
+
+  const providerKeyMap = new Map();
+  for (const legacyKey of removedProviderKeys) {
+    if (!next.providers?.[legacyKey]) providerKeyMap.set(legacyKey, providerKey);
+  }
+  applyManagedModelReferences(next, {
+    writtenByKey: new Map([[providerKey, { modelIds, defaultModel }]]),
+    providerKeyMap,
+    removedProviderKeys
+  });
 
   writeConfig(filePath, next);
   return { success: true, path: filePath, providerKey, model: next.model || null };
@@ -541,6 +716,7 @@ function setChannelsConfig(channels = [], options = {}) {
   const written = [];
   const skipped = [];
   const usedProviderKeys = new Set();
+  const legacyProviderKeyMap = new Map();
   (Array.isArray(channels) ? channels : []).forEach((channel) => {
     if (!channel || channel.enabled === false) return;
     const baseUrl = String(channel.baseUrl || '').trim();
@@ -565,7 +741,8 @@ function setChannelsConfig(channels = [], options = {}) {
       return;
     }
 
-    const baseProviderKey = sanitizeProviderKey(channel.providerKey || channel.name || 'ctx-channel');
+    const rawProviderKey = sanitizeProviderKey(channel.providerKey || channel.name || '');
+    const baseProviderKey = sanitizeDirectProviderKey(channel.providerKey || channel.name || '');
     let providerKey = baseProviderKey;
     let suffix = 2;
     while (next.provider[providerKey] || usedProviderKeys.has(providerKey)) {
@@ -582,32 +759,56 @@ function setChannelsConfig(channels = [], options = {}) {
       defaultModel: models.defaultModel,
       modelIds: models.modelIds
     });
+
+    // Only aliases removed as managed providers may be migrated; user-owned ids stay intact.
+    for (const legacyKey of new Set([rawProviderKey, `ctx-${baseProviderKey}`])) {
+      if (legacyKey !== providerKey && removedProviderKeys.includes(legacyKey)
+        && !next.provider[legacyKey] && !next.providers?.[legacyKey]) {
+        legacyProviderKeyMap.set(legacyKey, providerKey);
+      }
+    }
   });
 
+  const writtenByKey = new Map(written.map(item => [item.providerKey, item]));
+  const referenceContext = {
+    writtenByKey,
+    providerKeyMap: legacyProviderKeyMap,
+    removedProviderKeys
+  };
   const preferred = options.preferredChannelId
     ? written.find(item => item.channelId === options.preferredChannelId)
     : null;
   const currentModel = String(next.model || '').trim();
+
   if (preferred) {
     next.model = normalizeOpenCodeModel(preferred.defaultModel, preferred.providerKey);
-  } else if (currentModel.includes('/')) {
-    const currentProviderId = currentModel.slice(0, currentModel.indexOf('/')).trim();
-    const currentModelId = currentModel.slice(currentModel.indexOf('/') + 1).trim();
-    const currentProvider = written.find(item => item.providerKey === currentProviderId);
-    if (!currentProvider) {
+  } else if (!currentModel) {
+    if (written.length > 0) {
+      next.model = normalizeOpenCodeModel(written[0].defaultModel, written[0].providerKey);
+    } else {
+      clearManagedModelRef(next, removedProviderKeys);
+    }
+  } else {
+    const resolved = resolveManagedModelReference(currentModel, referenceContext);
+    if (resolved.remove) {
       if (written.length > 0) {
         next.model = normalizeOpenCodeModel(written[0].defaultModel, written[0].providerKey);
       } else {
         clearManagedModelRef(next, removedProviderKeys);
       }
-    } else if (!currentProvider.modelIds.some(id => id.toLowerCase() === currentModelId.toLowerCase())) {
-      next.model = normalizeOpenCodeModel(currentProvider.defaultModel, currentProvider.providerKey);
+    } else if (resolved.changed) {
+      next.model = resolved.value;
+    } else {
+      const currentProviderId = splitModelReference(currentModel).providerId;
+      if (!currentProviderId && written.length > 0) {
+        next.model = normalizeOpenCodeModel(written[0].defaultModel, written[0].providerKey);
+      } else if (!currentProviderId) {
+        clearManagedModelRef(next, removedProviderKeys);
+      }
     }
-  } else if (written.length > 0) {
-    next.model = normalizeOpenCodeModel(written[0].defaultModel, written[0].providerKey);
-  } else {
-    clearManagedModelRef(next, removedProviderKeys);
   }
+
+  applyManagedModelReferences(next, referenceContext);
 
   writeConfig(filePath, next);
   return {
@@ -629,6 +830,11 @@ function clearManagedChannelConfig() {
   const next = (current && typeof current === 'object') ? current : {};
   const removedProviderKeys = clearManagedProviders(next);
   clearManagedModelRef(next, removedProviderKeys);
+  applyManagedModelReferences(next, {
+    writtenByKey: new Map(),
+    providerKeyMap: new Map(),
+    removedProviderKeys
+  });
   writeConfig(filePath, next);
   return { success: true, path: filePath };
 }
@@ -668,8 +874,7 @@ function isProxyConfig() {
     const filePath = selectConfigPath();
     if (!fs.existsSync(filePath)) return false;
     const config = readConfig(filePath);
-    const baseUrl = resolveProxyBaseUrl(config);
-    return isLocalProxyBaseUrl(baseUrl);
+    return isManagedProxyConfig(config);
   } catch (err) {
     return false;
   }

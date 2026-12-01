@@ -361,7 +361,11 @@ async function handleStopProxy(cliType, services) {
       } else if (hasBackup) {
         settingsManager.deleteBackup?.();
       }
-      const restoredChannel = restoreChannelConfig(cliType);
+      // 声明 multiChannelDirect 的平台由 Driver 在 stop 内恢复全部已启用渠道的直连配置，
+      // CLI 不再额外应用单个渠道，避免覆盖用户已手动选择的原生 provider。
+      const restoredChannel = services.multiChannelDirect === true
+        ? null
+        : restoreChannelConfig(cliType);
       removeActiveChannelMarker(cliType);
       if (restoredChannel?.name) {
         console.log(chalk.green(`[OK] 已恢复到渠道: ${restoredChannel.name}`));

@@ -39,6 +39,86 @@ afterEach(() => {
 });
 
 describe('omp-settings-manager OMP models.yml sync', () => {
+  test('hands gateway providers back to native ids and preserves edited model references across repeated toggles', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const channels = ['alpha', 'beta'].map(providerKey => ({
+      id: providerKey,
+      providerKey,
+      baseUrl: `https://${providerKey}.example/v1`,
+      apiKey: `${providerKey}-secret`,
+      providerApi: 'openai-responses',
+      model: `${providerKey}-model`,
+      models: [{ id: `${providerKey}-model` }]
+    }));
+    const originalProvider = { baseUrl: 'https://manual.example/v1', models: [{ id: 'manual-model' }] };
+    fs.writeFileSync(paths.modelsYml, yaml.dump({ providers: { manual: originalProvider } }));
+    fs.writeFileSync(paths.settings, yaml.dump({
+      theme: 'dark',
+      disabledProviders: ['manual-disabled'],
+      modelRoles: { default: 'alpha/alpha-model:high', plan: 'beta/beta-model:low' },
+      retry: { maxAttempts: 4, fallbackChains: { 'alpha/alpha-model': ['beta/beta-model:low'] } }
+    }));
+    const gateway = { host: '127.0.0.1', port: 20092, secret: 'test-secret' };
+    manager.writeManagedOmpProviders(channels, { gateway });
+    let settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    settings.modelRoles.default = 'ctx-beta/beta-model:xhigh';
+    settings.retry.fallbackChains = { 'ctx-beta/beta-model': ['ctx-alpha/alpha-model:high'] };
+    fs.writeFileSync(paths.settings, yaml.dump(settings));
+
+    manager.writeManagedOmpProviders(channels, { direct: true });
+    const nativeModels = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    expect(Object.keys(nativeModels.providers).sort()).toEqual(['alpha', 'beta', 'manual']);
+    expect(nativeModels.providers.alpha).toMatchObject({ baseUrl: channels[0].baseUrl, apiKey: 'alpha-secret' });
+    expect(nativeModels.providers.beta).toMatchObject({ baseUrl: channels[1].baseUrl, apiKey: 'beta-secret' });
+    expect(nativeModels.providers.manual).toEqual(originalProvider);
+    settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings).toMatchObject({
+      theme: 'dark',
+      enabledModels: ['alpha/alpha-model', 'beta/beta-model'],
+      disabledProviders: ['manual-disabled'],
+      modelRoles: { default: 'beta/beta-model:xhigh', plan: 'beta/beta-model:low' },
+      retry: { maxAttempts: 4, fallbackChains: { 'beta/beta-model': ['alpha/alpha-model:high'] } }
+    });
+    manager.writeManagedOmpProviders(channels, { direct: true });
+    expect(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'))).toEqual(nativeModels);
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8'))).toEqual(settings);
+
+    manager.writeManagedOmpProviders(channels, { gateway });
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8')).modelRoles.default).toBe('ctx-beta/beta-model:xhigh');
+    manager.writeManagedOmpProviders(channels, { direct: true });
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8'))).toEqual(settings);
+    manager.removeManagedOmpProviders();
+    expect(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8')).providers).toEqual({ manual: originalProvider });
+  });
+
+  test('migrates legacy prefixed direct providers and hashed gateway role references to native ids', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const channels = [{
+      id: 'alpha', providerKey: 'alpha', baseUrl: 'https://alpha.example/v1',
+      apiKey: 'alpha-secret', model: 'alpha-model', models: [{ id: 'alpha-model' }]
+    }];
+    fs.writeFileSync(paths.modelsYml, yaml.dump({ providers: { 'ctx-alpha': { baseUrl: channels[0].baseUrl } } }));
+    fs.writeFileSync(paths.settings, yaml.dump({
+      enabledModels: ['ctx-alpha/alpha-model'],
+      modelRoles: { default: 'ctx-alpha/alpha-model:high' },
+      retry: { fallbackChains: { 'ctx-alpha/alpha-model': ['ctx-alpha/alpha-model:low'] } }
+    }));
+    manager.writeManagedOmpProviders(channels, { direct: true });
+    expect(Object.keys(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8')).providers)).toEqual(['alpha']);
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8'))).toMatchObject({
+      modelRoles: { default: 'alpha/alpha-model:high' },
+      retry: { fallbackChains: { 'alpha/alpha-model': ['alpha/alpha-model:low'] } }
+    });
+
+    const groupedChannels = [channels[0], { ...channels[0], id: 'alpha-backup' }];
+    manager.writeManagedOmpProviders(groupedChannels, { gateway: { port: 20092, secret: 'test-secret' } });
+    const managedSettings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    const hashedProvider = managedSettings.modelRoles.default.split('/')[0];
+    expect(hashedProvider).toMatch(/^ctx-alpha-[a-f0-9]+$/);
+    manager.writeManagedOmpProviders(groupedChannels, { direct: true });
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8')).modelRoles.default).toBe('alpha/alpha-model:high');
+  });
+
   test('replaces stale gateway providers with one direct provider while preserving user providers', () => {
     fs.writeFileSync(paths.modelsYml, yaml.dump({
       providers: {
@@ -48,12 +128,12 @@ describe('omp-settings-manager OMP models.yml sync', () => {
           api: 'openai-responses'
         },
         'ctx-stale-a': {
-          baseUrl: 'http://127.0.0.1:20092/omp/stale-a',
+          baseUrl: `http://127.0.0.1:20092/omp/${'a'.repeat(24)}`,
           api: 'openai-responses',
           models: [{ id: 'stale-model-a' }]
         },
         'ctx-stale-b': {
-          baseUrl: 'http://127.0.0.1:20092/omp/stale-b',
+          baseUrl: `http://127.0.0.1:20092/omp/${'b'.repeat(24)}`,
           api: 'openai-responses',
           models: [{ id: 'stale-model-b' }]
         }
@@ -987,7 +1067,12 @@ describe('omp-settings-manager OMP models.yml sync', () => {
     fs.writeFileSync(paths.modelsYml, yaml.dump({
       providers: {
         openai: { api: 'openai-responses' },
-        'ctx-old': { api: 'openai-completions', models: [{ id: 'old' }] }
+        'ctx-old': {
+          baseUrl: 'http://127.0.0.1:20092/omp/aaaaaaaaaaaaaaaaaaaaaaaa',
+          apiKey: `ctx_${'c'.repeat(40)}`,
+          api: 'openai-completions',
+          models: [{ id: 'old' }]
+        }
       }
     }), 'utf8');
 
@@ -1007,7 +1092,12 @@ describe('omp-settings-manager OMP models.yml sync', () => {
     fs.writeFileSync(paths.modelsYml, yaml.dump({
       providers: {
         openai: { api: 'openai-responses' },
-        'ctx-old': { api: 'openai-completions', models: [{ id: 'old' }] }
+        'ctx-old': {
+          baseUrl: 'http://127.0.0.1:20092/omp/aaaaaaaaaaaaaaaaaaaaaaaa',
+          apiKey: `ctx_${'c'.repeat(40)}`,
+          api: 'openai-completions',
+          models: [{ id: 'old' }]
+        }
       }
     }), 'utf8');
     fs.writeFileSync(paths.settings, yaml.dump({
@@ -1077,5 +1167,242 @@ describe('omp-settings-manager OMP models.yml sync', () => {
     expect(fs.readFileSync(paths.modelsYml)).toEqual(beforeModels);
     expect(fs.readFileSync(paths.settings)).toEqual(beforeSettings);
     expect(fs.readFileSync(paths.managedVisibilityState)).toEqual(beforeState);
+  });
+
+  test('preserves a same-named native provider and only removes tool-owned collision providers', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const nativeProvider = {
+      baseUrl: 'https://user.example/v1',
+      apiKey: 'user-secret',
+      api: 'openai-responses',
+      models: [{ id: 'user-model' }]
+    };
+    fs.writeFileSync(paths.modelsYml, yaml.dump({ providers: { alpha: nativeProvider } }));
+    fs.writeFileSync(paths.settings, yaml.dump({
+      theme: 'dark',
+      disabledProviders: ['user-manual'],
+      modelRoles: { plan: 'alpha/user-model' }
+    }));
+    const channels = [{
+      id: 'channel-alpha',
+      providerKey: 'alpha',
+      baseUrl: 'https://alpha.example/v1',
+      apiKey: 'alpha-secret',
+      model: 'alpha-model',
+      models: [{ id: 'alpha-model' }]
+    }];
+
+    manager.writeManagedOmpProviders(channels, { direct: true });
+
+    let models = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    expect(models.providers.alpha).toEqual(nativeProvider);
+    const ownedProviderId = Object.keys(models.providers).find(providerId => providerId !== 'alpha');
+    expect(ownedProviderId).toMatch(/^alpha-[a-f0-9]{8}$/);
+    expect(models.providers[ownedProviderId]).toMatchObject({
+      baseUrl: 'https://alpha.example/v1',
+      apiKey: 'alpha-secret'
+    });
+    expect(Object.keys(models.providers)).toHaveLength(2);
+
+    let settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings.disabledProviders).toEqual(['user-manual']);
+    expect(settings.enabledModels).toEqual([`${ownedProviderId}/alpha-model`]);
+    expect(settings.modelRoles.plan).toBe('alpha/user-model');
+
+    manager.writeManagedOmpProviders(channels, { direct: true });
+    expect(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'))).toEqual(models);
+    const state = JSON.parse(fs.readFileSync(paths.managedVisibilityState, 'utf8'));
+    expect(state.channelProviderIds).toEqual({ 'channel-alpha': ownedProviderId });
+
+    manager.writeManagedOmpProviders(channels, {
+      gateway: { host: '127.0.0.1', port: 20092, secret: 'test-secret' }
+    });
+    expect(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8')).providers.alpha).toEqual(nativeProvider);
+    manager.writeManagedOmpProviders(channels, { direct: true });
+    models = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    expect(models.providers.alpha).toEqual(nativeProvider);
+    expect(models.providers[ownedProviderId]).toMatchObject({
+      baseUrl: 'https://alpha.example/v1',
+      apiKey: 'alpha-secret'
+    });
+    settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings.modelRoles.plan).toBe('alpha/user-model');
+
+    manager.removeManagedOmpProviders();
+    expect(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8')).providers).toEqual({ alpha: nativeProvider });
+    settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings).toEqual({
+      theme: 'dark',
+      disabledProviders: ['user-manual'],
+      modelRoles: { plan: 'alpha/user-model' }
+    });
+  });
+
+  test('keeps an enabled direct provider usable when its native id is explicitly disabled', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    fs.writeFileSync(paths.settings, yaml.dump({
+      disabledProviders: ['alpha', 'unrelated-disabled']
+    }));
+    const channels = [{
+      id: 'channel-alpha',
+      providerKey: 'alpha',
+      baseUrl: 'https://alpha.example/v1',
+      apiKey: 'alpha-secret',
+      model: 'alpha-model',
+      models: [{ id: 'alpha-model' }]
+    }];
+
+    manager.writeManagedOmpProviders(channels, { direct: true });
+
+    let models = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    const directProviderIds = Object.keys(models.providers);
+    expect(directProviderIds).toHaveLength(1);
+    expect(directProviderIds[0]).toMatch(/^alpha-[a-f0-9]{8}$/);
+    let settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings.enabledModels).toEqual([`${directProviderIds[0]}/alpha-model`]);
+    expect(settings.disabledProviders).toEqual(['alpha', 'unrelated-disabled']);
+
+    manager.writeManagedOmpProviders(channels, {
+      gateway: { host: '127.0.0.1', port: 20092, secret: 'test-secret' }
+    });
+    manager.writeManagedOmpProviders(channels, { direct: true });
+
+    models = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(Object.keys(models.providers)).toEqual(directProviderIds);
+    expect(settings.enabledModels).toEqual([`${directProviderIds[0]}/alpha-model`]);
+    expect(settings.disabledProviders).toEqual(['alpha', 'unrelated-disabled']);
+  });
+
+  test('keeps two same-providerKey channels independently selectable across reordered and toggled writes', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const primary = {
+      id: 'alpha',
+      providerKey: 'alpha',
+      baseUrl: 'https://alpha-one.example/v1',
+      apiKey: 'secret-one',
+      model: 'alpha-one',
+      models: [{ id: 'alpha-one' }]
+    };
+    const backup = {
+      id: 'alpha-backup',
+      providerKey: 'alpha',
+      baseUrl: 'https://alpha-two.example/v1',
+      apiKey: 'secret-two',
+      model: 'alpha-two',
+      models: [{ id: 'alpha-two' }]
+    };
+
+    manager.writeManagedOmpProviders([primary, backup], { direct: true });
+
+    const firstModels = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    const providerIds = Object.keys(firstModels.providers).sort();
+    expect(providerIds).toHaveLength(2);
+    expect(providerIds).toContain('alpha');
+    const backupProviderId = providerIds.find(providerId => providerId !== 'alpha');
+    expect(backupProviderId).toMatch(/^alpha-[a-f0-9]{8}$/);
+    expect(firstModels.providers.alpha).toMatchObject({
+      baseUrl: 'https://alpha-one.example/v1',
+      apiKey: 'secret-one',
+      models: [expect.objectContaining({ id: 'alpha-one' })]
+    });
+    expect(firstModels.providers[backupProviderId]).toMatchObject({
+      baseUrl: 'https://alpha-two.example/v1',
+      apiKey: 'secret-two',
+      models: [expect.objectContaining({ id: 'alpha-two' })]
+    });
+    let settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings.enabledModels).toEqual(expect.arrayContaining([
+      'alpha/alpha-one',
+      `${backupProviderId}/alpha-two`
+    ]));
+    const firstMapping = JSON.parse(fs.readFileSync(paths.managedVisibilityState, 'utf8')).channelProviderIds;
+    expect(firstMapping).toEqual({ alpha: 'alpha', 'alpha-backup': backupProviderId });
+
+    manager.writeManagedOmpProviders([backup, primary], { direct: true });
+    const reorderedModels = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    expect(Object.keys(reorderedModels.providers).sort()).toEqual(providerIds);
+    expect(reorderedModels.providers).toEqual(firstModels.providers);
+    expect(JSON.parse(fs.readFileSync(paths.managedVisibilityState, 'utf8')).channelProviderIds)
+      .toEqual(firstMapping);
+
+    manager.writeManagedOmpProviders([primary], { direct: true });
+    expect(Object.keys(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8')).providers)).toEqual(['alpha']);
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8')).enabledModels)
+      .not.toContain(`${backupProviderId}/alpha-two`);
+
+    manager.writeManagedOmpProviders([backup, primary], { direct: true });
+    expect(Object.keys(yaml.load(fs.readFileSync(paths.modelsYml, 'utf8')).providers).sort())
+      .toEqual(providerIds);
+  });
+
+  test('preserves distinct hashed gateway fallback rules when handing back to direct ids', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const primary = {
+      id: 'alpha',
+      providerKey: 'alpha',
+      baseUrl: 'https://alpha-one.example/v1',
+      apiKey: 'secret-one',
+      model: 'alpha-one',
+      models: [{ id: 'alpha-one' }]
+    };
+    const backup = {
+      id: 'alpha-backup',
+      providerKey: 'alpha',
+      baseUrl: 'https://alpha-two.example/v1',
+      apiKey: 'secret-two',
+      model: 'alpha-two',
+      models: [{ id: 'alpha-two' }]
+    };
+    const gateway = { host: '127.0.0.1', port: 20092, secret: 'test-secret' };
+
+    manager.writeManagedOmpProviders([primary, backup], { gateway });
+
+    const managedModels = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    const hashedProviderIds = Object.keys(managedModels.providers).sort();
+    expect(hashedProviderIds).toHaveLength(2);
+    hashedProviderIds.forEach((providerId) => {
+      expect(providerId).toMatch(/^ctx-alpha-[a-f0-9]{8}$/);
+    });
+    const mapping = JSON.parse(fs.readFileSync(paths.managedVisibilityState, 'utf8')).channelProviderIds;
+    const primaryHashed = mapping.alpha;
+    const backupHashed = mapping['alpha-backup'];
+    expect(primaryHashed).not.toBe(backupHashed);
+    const managedSettings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    managedSettings.retry = {
+      maxAttempts: 2,
+      fallbackChains: {
+        [`${primaryHashed}/alpha-one`]: [`${backupHashed}/alpha-two`],
+        [`${backupHashed}/alpha-two`]: [`${primaryHashed}/alpha-one`]
+      }
+    };
+    fs.writeFileSync(paths.settings, yaml.dump(managedSettings), 'utf8');
+
+    manager.writeManagedOmpProviders([primary, backup], { direct: true });
+
+    const directModels = yaml.load(fs.readFileSync(paths.modelsYml, 'utf8'));
+    const directProviderIds = Object.keys(directModels.providers).sort();
+    expect(directProviderIds).toContain('alpha');
+    const directBackupId = directProviderIds.find(providerId => providerId !== 'alpha');
+    const directSettings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(directSettings.retry).toEqual({
+      maxAttempts: 2,
+      fallbackChains: {
+        'alpha/alpha-one': [`${directBackupId}/alpha-two`],
+        [`${directBackupId}/alpha-two`]: ['alpha/alpha-one']
+      }
+    });
+
+    manager.writeManagedOmpProviders([primary, backup], { gateway });
+    const cycledManagedSettings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    const cycledManagedKeys = Object.keys(cycledManagedSettings.retry.fallbackChains);
+    expect(cycledManagedKeys).toHaveLength(2);
+    expect(new Set(cycledManagedKeys).size).toBe(2);
+    cycledManagedKeys.forEach((key) => {
+      expect(key).toMatch(/^ctx-alpha-[a-f0-9]{8}\/alpha-(one|two)$/);
+    });
+
+    manager.writeManagedOmpProviders([primary, backup], { direct: true });
+    expect(yaml.load(fs.readFileSync(paths.settings, 'utf8')).retry).toEqual(directSettings.retry);
   });
 });

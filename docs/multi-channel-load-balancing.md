@@ -172,14 +172,20 @@ OpenCode、DSH、OMP 的原生配置支持多个 provider，关闭动态切换�
 |------|----------|----------|
 | OpenCode | `opencode.json(c)` 中每个渠道一个 `provider` 条目 | 顶层 `model`（`provider/model`） |
 | DSH | `settings.yaml` 的 `llm-pi-ai.providers`，每个渠道一个 key | `agent-default-model` |
-| OMP | `models.yml` 的 `providers`（`ctx-<providerKey>`）+ `config.yml` 的 `enabledModels` | `modelRoles.default` |
+| OMP | `models.yml` 的 `providers`（无生成前缀的渠道 ID，冲突时使用稳定唯一名称）+ `config.yml` 的 `enabledModels` | `modelRoles.default` |
 
 规则：
 
 - **启用**：多选启用时全部保留，所有已启用渠道都会写入原生配置；新启用的渠道成为默认模型。
-- **禁用 / 删除**：OpenCode、DSH 会移除对应 provider（DSH 同时清理 `credentials.yaml` 中的引用）；OMP 会把该渠道的模型移出 `enabledModels` 可见范围（不再出现在 CLI 模型列表）。若默认模型指向该渠道，自动切换到剩余渠道中的第一个。
+- **禁用 / 删除**：移除对应直连 provider 和模型可见项（DSH 同时清理 `credentials.yaml` 中的引用）。若默认模型指向该渠道，自动切换到剩余渠道中的第一个。
 - **写入配置（应用）**：只把目标渠道设为默认模型，其他已启用渠道保持可用。
-- **停止动态切换**：DSH / OMP 会把全部已启用渠道重新写入原生配置，并以停止前使用的渠道作为默认模型。
+- **停止动态切换**：OpenCode / DSH / OMP 会把全部已启用渠道重新写入原生直连配置。
+- **直连命名**：关闭动态切换后使用原生 provider key，不添加 `ctx-` 前缀；OMP 同步迁移 `enabledModels`、`modelRoles` 和 `retry.fallbackChains` 的模型引用（包括以模型为键的回退规则），保留推理等级。OpenCode 迁移旧受管 provider 的 `model`、`small_model`、Agent、命令及 provider 可见范围引用。DSH 移除动态项 `ctx-dsh-proxy`；用户自建 provider 的名称本身包含 `ctx-` 不代表它由本工具管理。
+- **名称冲突与所有权**：OMP 不覆盖同名的用户原生 provider，而是为渠道分配稳定、无生成前缀的唯一名称；不同上游渠道分别保留模型和凭据，角色与回退规则引用同步使用分配后的实际 ID。禁用或删除渠道只清理本工具拥有的 provider，保留用户原生条目与无关禁用设置；已启用直连渠道不使用仍被禁用的 provider ID。
+- **OpenCode 恢复判定**：只凭本地地址或 `ctx-proxy` 名称不能认定配置由本工具接管。停止代理不能将用户的本地模型服务误切换为渠道默认模型；用户已选用的非受管模型和其引用保持不变。
+- **CLI 关闭路径**：OpenCode 的直连恢复由平台 Driver 执行，CLI 入口只清理备份和接管标记，不再二次强制应用渠道，避免覆盖用户手动选择的原生模型。
+- **已有直连配置升级**：此前已经关闭动态切换的 OMP / OpenCode，可对目标渠道执行一次“写入配置（应用）”，将旧受管 `ctx-*` provider 和模型引用迁移为原生名称；修改渠道或重新开关动态切换也会同步迁移。
+- **交接失败**：OpenCode / OMP 写回直连配置失败时不会继续停止网关，也不会把关闭操作报告为成功，避免原生配置继续指向已停止的本地服务。
 - **单渠道平台**：Claude、Codex、Gemini 的原生配置只能承载一个 provider，启用其中一个渠道时仍会自动禁用其余渠道。
 
 ## 使用场景

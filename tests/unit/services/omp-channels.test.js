@@ -107,6 +107,9 @@ function injectStubs() {
       getLastManagedOmpSyncResult: vi.fn(() => null),
       readModelsConfig: vi.fn(() => modelsConfig),
       readOmpSettingsConfig: vi.fn(() => settingsConfig),
+      getChannelConfiguredProviderId: vi.fn(channel => (
+        `ctx-${normalizeProviderId(channel.providerKey || channel.provider || channel.name || channel.id)}`
+      )),
       normalizeProviderId,
       normalizeProviderApi
     }
@@ -201,6 +204,37 @@ function makeChannel(id, overrides = {}) {
   });
 
 describe('managed provider activation lifecycle', () => {
+  it('persists native providers and selectors when handing off from managed mode', () => {
+    const yaml = require('js-yaml');
+    require.cache[OMP_CONFIG_MODULE].exports.ensureOmpDir = dir => fs.mkdirSync(dir, { recursive: true });
+    delete require.cache[OMP_SETTINGS_MODULE];
+    delete require.cache[OMP_CHANNELS_MODULE];
+    const channels = require(OMP_CHANNELS_MODULE);
+    const readModels = () => yaml.load(fs.readFileSync(path.join(ompAgentDir, 'models.yml'), 'utf8'));
+    const readSettings = () => yaml.load(fs.readFileSync(path.join(ompAgentDir, 'config.yml'), 'utf8'));
+    seedChannels([makeChannel('alpha'), makeChannel('beta')]);
+    channels.enableManagedOmpMode('beta', { host: '127.0.0.1', port: 20092, secret: 'test-secret' });
+    channels.syncManagedProviderExtension();
+    expect(readModels().providers['ctx-beta'].baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:20092\/omp\//);
+
+    channels.activateStaticOmpChannel('beta');
+    channels.disableManagedOmpMode();
+
+    expect(channels.isManagedOmpModeEnabled()).toBe(false);
+    expect(Object.keys(readModels().providers).sort()).toEqual(['alpha', 'beta']);
+    expect(readModels().providers.beta).toMatchObject({ baseUrl: 'https://beta.example/v1', apiKey: 'beta-key' });
+    expect(readSettings()).toMatchObject({
+      enabledModels: ['beta/beta-model', 'alpha/alpha-model'],
+      modelRoles: { default: 'beta/beta-model' },
+      disabledProviders: []
+    });
+    channels.updateChannel('alpha', { name: 'Alpha renamed' });
+    expect(readSettings().modelRoles.default).toBe('beta/beta-model');
+    channels.updateChannel('alpha', { enabled: false });
+    expect(Object.keys(readModels().providers)).toEqual(['beta']);
+    expect(readSettings().enabledModels).toEqual(['beta/beta-model']);
+  });
+
   it('removes only managed provider entries when all static channels are disabled', () => {
     seedChannels([makeChannel('channel-a')]);
 
@@ -258,7 +292,7 @@ describe('managed provider activation lifecycle', () => {
         model: 'new-model',
         models: [{ id: 'new-model' }]
       })
-    ], { knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'] });
+    ], { direct: true, knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'] });
     expect(removeManagedOmpProviders).not.toHaveBeenCalled();
   });
 
@@ -277,7 +311,7 @@ describe('managed provider activation lifecycle', () => {
         providerApi: 'openai-codex-responses',
         gatewaySourceType: 'codex'
       })
-    ], { knownProviderIds: ['ctx-edge'], forceManagedDefault: true });
+    ], { direct: true, knownProviderIds: ['ctx-edge'], forceManagedDefault: true });
   });
 
   it('accepts the empty balance token sent with synced OAuth channels', () => {
@@ -374,7 +408,7 @@ describe('managed provider activation lifecycle', () => {
 
     expect(writeManagedOmpProviders).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'channel-a' })
-    ], { knownProviderIds: ['ctx-channel-a'] });
+    ], { direct: true, knownProviderIds: ['ctx-channel-a'] });
     expect(removeManagedOmpProviders).not.toHaveBeenCalled();
   });
 
@@ -384,14 +418,14 @@ describe('managed provider activation lifecycle', () => {
       makeChannel('channel-b'),
       makeChannel('channel-c', { enabled: false })
     ]);
-    settingsConfig = { modelRoles: { default: 'ctx-channel-b/channel-b-model' } };
+    settingsConfig = { modelRoles: { default: 'channel-b/channel-b-model' } };
 
     service.syncManagedProviderExtension();
 
     expect(writeManagedOmpProviders).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'channel-b' }),
       expect.objectContaining({ id: 'channel-a' })
-    ], { knownProviderIds: ['ctx-channel-a', 'ctx-channel-b', 'ctx-channel-c'] });
+    ], { direct: true, knownProviderIds: ['ctx-channel-a', 'ctx-channel-b', 'ctx-channel-c'] });
     expect(removeManagedOmpProviders).not.toHaveBeenCalled();
   });
 
@@ -411,7 +445,7 @@ describe('managed provider activation lifecycle', () => {
     expect(writeManagedOmpProviders).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'channel-b' }),
       expect.objectContaining({ id: 'channel-a' })
-    ], { knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'], forceManagedDefault: true });
+    ], { direct: true, knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'], forceManagedDefault: true });
   });
 
   it('hands back direct providers while the managed mode marker still exists', () => {
@@ -435,7 +469,7 @@ describe('managed provider activation lifecycle', () => {
     expect(writeManagedOmpProviders).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'channel-b' }),
       expect.objectContaining({ id: 'channel-a' })
-    ], { knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'], forceManagedDefault: true });
+    ], { direct: true, knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'], forceManagedDefault: true });
   });
 
   it('enabling a second direct channel keeps the existing channel enabled', () => {
@@ -463,7 +497,7 @@ describe('managed provider activation lifecycle', () => {
     expect(writeManagedOmpProviders).toHaveBeenLastCalledWith([
       expect.objectContaining({ id: 'channel-b' }),
       expect.objectContaining({ id: 'channel-a' })
-    ], { knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'], forceManagedDefault: true });
+    ], { direct: true, knownProviderIds: ['ctx-channel-a', 'ctx-channel-b'], forceManagedDefault: true });
   });
 
   it('keeps the persisted gateway secret after managed mode is disabled', () => {
