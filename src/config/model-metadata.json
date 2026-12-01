@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-11-26",
+  "lastUpdated": "2026-12-01",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -2133,9 +2133,9 @@
       },
       "name": "Gemini 2.5 Pro",
       "pricing": {
-        "cacheRead": 0.125,
-        "input": 1.25,
-        "output": 10
+        "cacheRead": 0.075,
+        "input": 0.75,
+        "output": 3.75
       },
       "provider": "google",
       "reasoning": true,
@@ -2487,9 +2487,9 @@
       },
       "name": "Gemini 4 Argon",
       "pricing": {
-        "cacheRead": 0.1,
-        "input": 2,
-        "output": 10
+        "cacheRead": 0.2,
+        "input": 4,
+        "output": 20
       },
       "provider": "google",
       "reasoning": true,
@@ -2513,9 +2513,9 @@
       },
       "name": "Gemini 4 Carbon",
       "pricing": {
-        "cacheRead": 0.1,
-        "input": 2,
-        "output": 10
+        "cacheRead": 0.2,
+        "input": 4,
+        "output": 20
       },
       "provider": "google",
       "reasoning": true,
@@ -3276,10 +3276,10 @@
       },
       "name": "GPT-5.6",
       "pricing": {
-        "cacheCreation": 5,
-        "cacheRead": 0.4,
-        "input": 4,
-        "output": 20
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5,
+        "input": 5,
+        "output": 30
       },
       "provider": "openai",
       "reasoning": true,
@@ -3330,10 +3330,10 @@
       },
       "name": "GPT-5.6 Sol",
       "pricing": {
-        "cacheCreation": 5,
-        "cacheRead": 0.4,
-        "input": 4,
-        "output": 20
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5,
+        "input": 5,
+        "output": 30
       },
       "provider": "openai",
       "reasoning": true,
@@ -3679,10 +3679,10 @@
       },
       "name": "Daybreak Blue",
       "pricing": {
-        "cacheCreation": 5,
-        "cacheRead": 0.4,
-        "input": 4,
-        "output": 20
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5,
+        "input": 5,
+        "output": 30
       },
       "provider": "openai",
       "reasoning": true,
