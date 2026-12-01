@@ -10,6 +10,7 @@ const {
   removeManagedOmpProviders,
   getLastManagedOmpSyncResult,
   getManagedProviderId,
+  getChannelConfiguredProviderId,
   readModelsConfig,
   readOmpSettingsConfig,
   normalizeProviderId,
@@ -59,7 +60,19 @@ function resolveCurrentDirectDefaultChannelId(channels = []) {
     const modelRef = String(settings?.modelRoles?.default || '').trim();
     const providerId = modelRef.includes('/') ? modelRef.slice(0, modelRef.indexOf('/')).trim() : '';
     if (!providerId) return null;
-    const matched = (channels || []).find(channel => getChannelManagedProviderId(channel) === providerId);
+    let providers = {};
+    try {
+      providers = readModelsConfig()?.providers || {};
+    } catch (_) {
+      providers = {};
+    }
+    const matched = (channels || []).find(channel => {
+      const managedId = getChannelManagedProviderId(channel);
+      if (managedId === providerId || managedId.slice(4) === providerId) return true;
+      const configuredId = String(getChannelConfiguredProviderId(channel, providers) || '').trim();
+      if (configuredId === providerId) return true;
+      return configuredId.startsWith('ctx-') && configuredId.slice(4) === providerId;
+    });
     return matched?.id || null;
   } catch (_) {
     return null;
@@ -291,6 +304,7 @@ class OmpChannelService extends BaseChannelService {
       return;
     }
     writeManagedOmpProviders(this._orderEnabledChannels(channels, channel.id), {
+      direct: true,
       knownProviderIds,
       forceManagedDefault: true
     });
@@ -333,6 +347,7 @@ class OmpChannelService extends BaseChannelService {
     }
     const preferred = preferredChannelId || resolveCurrentDirectDefaultChannelId(channels);
     return this.syncManagedOmpProviders(this._orderEnabledChannels(channels, preferred), {
+      direct: true,
       knownProviderIds: channels.map(getChannelManagedProviderId),
       ...(options.forceManagedDefault === true ? { forceManagedDefault: true } : {})
     });
@@ -669,6 +684,7 @@ function buildOmpSyncCandidate(modelsConfig, selection, channels, options = {}) 
   const preferredModel = selection?.roleModelIds?.[0]
     || selectedModelIds[0]
     || existing?.model
+    || providerModelIds[0];
   if (authMode !== 'oauth' && (!baseUrl || (authMode !== 'none' && !apiKey))) {
     return {
       skip: true,

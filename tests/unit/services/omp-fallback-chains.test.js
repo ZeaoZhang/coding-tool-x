@@ -7,6 +7,9 @@ const yaml = require('js-yaml');
 
 const OMP_CONFIG_MODULE = require.resolve('../../../src/platforms/drivers/omp/config');
 const MODEL_ROLE_MODULE = require.resolve('../../../src/platforms/drivers/omp/model-role-settings');
+const NATIVE_CONFIG_MODULE = require.resolve(
+  '../../../src/platforms/drivers/omp/native-config-implementation'
+);
 const CATALOG_MODULE = require.resolve('../../../src/server/services/platform-catalog');
 
 let agentDir;
@@ -66,6 +69,7 @@ beforeEach(() => {
   });
 
   delete require.cache[OMP_CONFIG_MODULE];
+  delete require.cache[NATIVE_CONFIG_MODULE];
   delete require.cache[MODEL_ROLE_MODULE];
   const ompConfig = require(OMP_CONFIG_MODULE);
   ompConfig.configure({
@@ -243,4 +247,96 @@ test('writes the shared UI shape back as native provider/model refs', () => {
       { channelId: 'provider:ctx-other', model: 'm2' }
     ]
   }]);
+});
+
+test('reads and writes role and fallback selectors using native provider ids after gateway handoff', () => {
+  fs.writeFileSync(modelsPath, yaml.dump({
+    providers: { zhipu: { baseUrl: 'https://zhipu.example/v1', models: [{ id: 'glm-4.6' }, { id: 'glm-4.5-air' }] } }
+  }));
+  seedSettings({
+    modelRoles: { default: 'zhipu/glm-4.6:high', plan: 'zhipu/glm-4.5-air:low' },
+    retry: { attempts: 2, fallbackChains: { 'zhipu/glm-4.6': ['zhipu/glm-4.5-air'] } }
+  });
+
+  const roles = modelRoleSettings.readOmpModelRoleSettings();
+  expect(roles.modelOptions).toEqual(['zhipu/glm-4.5-air', 'zhipu/glm-4.6']);
+  expect(roles.unavailableRoles).toEqual({});
+  expect(modelRoleSettings.readOmpFallbackChainsForUi().chains).toEqual([{
+    from: 'zhipu/glm-4.6', targets: [{ channelId: 'channel-zhipu', model: 'glm-4.5-air' }]
+  }]);
+
+  modelRoleSettings.updateOmpFallbackChainsForUi([{
+    from: 'zhipu/glm-4.6', targets: [{ channelId: 'channel-zhipu', model: 'glm-4.5-air:low' }]
+  }]);
+  expect(readSettings()).toMatchObject({
+    modelRoles: { default: 'zhipu/glm-4.6:high', plan: 'zhipu/glm-4.5-air:low' },
+    retry: { attempts: 2, fallbackChains: { 'zhipu/glm-4.6': ['zhipu/glm-4.5-air:low'] } }
+  });
+});
+
+test('resolves persisted direct ids over provider-key aliases in reversed channel order', () => {
+  const manager = require(NATIVE_CONFIG_MODULE);
+  const primary = {
+    id: 'alpha',
+    name: 'Alpha',
+    providerKey: 'alpha',
+    authMode: 'api_key',
+    baseUrl: 'https://alpha-one.example/v1',
+    apiKey: 'secret-one',
+    model: 'alpha-one',
+    models: [{ id: 'alpha-one' }]
+  };
+  const backup = {
+    id: 'alpha-backup',
+    name: 'Alpha Backup',
+    providerKey: 'alpha',
+    authMode: 'api_key',
+    baseUrl: 'https://alpha-two.example/v1',
+    apiKey: 'secret-two',
+    model: 'alpha-two',
+    models: [{ id: 'alpha-two' }]
+  };
+
+  manager.writeManagedOmpProviders([backup, primary], { direct: true });
+  enabledChannels = [backup, primary];
+  const providers = yaml.load(fs.readFileSync(modelsPath, 'utf8')).providers;
+  expect(providers.alpha).toMatchObject({ baseUrl: 'https://alpha-one.example/v1' });
+  const backupProviderId = Object.keys(providers).find(providerId => providers[providerId].baseUrl === backup.baseUrl);
+  expect(backupProviderId).toMatch(/^alpha-[a-f0-9]{8}$/);
+
+  seedSettings({
+    modelRoles: { default: 'alpha/alpha-one' },
+    retry: {
+      fallbackChains: {
+        'alpha/alpha-one': [`${backupProviderId}/alpha-two`, 'alpha/alpha-one']
+      }
+    }
+  });
+
+  const roles = modelRoleSettings.readOmpModelRoleSettings();
+  expect(roles.modelOptions).toEqual(expect.arrayContaining([
+    'alpha/alpha-one',
+    `${backupProviderId}/alpha-two`
+  ]));
+  expect(roles.unavailableRoles).toEqual({});
+
+  const ui = modelRoleSettings.readOmpFallbackChainsForUi();
+  expect(ui.chains).toEqual([{
+    from: 'alpha/alpha-one',
+    targets: [
+      { channelId: 'alpha-backup', model: 'alpha-two' },
+      { channelId: 'alpha', model: 'alpha-one' }
+    ]
+  }]);
+
+  modelRoleSettings.updateOmpFallbackChainsForUi([{
+    from: 'alpha/alpha-one',
+    targets: [
+      { channelId: 'alpha-backup', model: 'alpha-two:high' },
+      { channelId: 'alpha', model: 'alpha-one' }
+    ]
+  }]);
+  expect(readSettings().retry.fallbackChains).toEqual({
+    'alpha/alpha-one': [`${backupProviderId}/alpha-two:high`, 'alpha/alpha-one']
+  });
 });

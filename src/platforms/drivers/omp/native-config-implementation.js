@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -17,7 +18,9 @@ const {
 
 const MANAGED_PROVIDER_PREFIX = 'ctx-';
 const MODELS_BACKUP_MARKER = '.ctx-backup-';
-const VISIBILITY_STATE_VERSION = 2;
+const VISIBILITY_STATE_VERSION = 3;
+const GENERATED_GATEWAY_BASE_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/omp\/[a-f0-9]{24}(?:\/|$)/i;
+const GENERATED_GATEWAY_API_KEY_RE = /^ctx_[a-f0-9]{40}$/i;
 const MANAGED_VISIBILITY_STATE_FILE = 'coding-tool-x-omp-managed-visibility.json';
 const NO_MANAGED_MODELS_SELECTOR = `${MANAGED_PROVIDER_PREFIX}coding-tool-x/__no_models_configured__`;
 let lastManagedOmpSyncResult = null;
@@ -658,10 +661,24 @@ function removeLegacyManagedExtension(paths = getOmpPaths()) {
   }
 }
 
-function pruneManagedProviders(providers = {}, knownProviderIds = null) {
+function pruneManagedProviders(providers = {}, knownProviderIds = null, options = {}) {
   const keep = knownProviderIds instanceof Set ? knownProviderIds : null;
+  const owned = options.ownedProviderIds instanceof Set ? options.ownedProviderIds : new Set();
+  const legacyIds = options.legacyProviderIds instanceof Set ? options.legacyProviderIds : null;
   Object.keys(providers).forEach((providerId) => {
-    if (isManagedProviderId(providerId) && (!keep || !keep.has(providerId))) {
+    if (keep && keep.has(providerId)) return;
+    if (!isManagedProviderId(providerId)) {
+      // Unprefixed ids are only ever ours when a previous state file recorded
+      // ownership for them. Otherwise they belong to the user.
+      if (owned.has(providerId)) delete providers[providerId];
+      return;
+    }
+    // Never delete every ctx-* provider blindly: require ownership, generated
+    // gateway shape, or channel/legacy evidence before removing an entry.
+    if (owned.has(providerId)
+      || isGeneratedGatewayProviderEntry(providers[providerId])
+      || (legacyIds && legacyIds.has(providerId)
+        && (!options.legacyMatches || options.legacyMatches(providerId, providers[providerId])))) {
       delete providers[providerId];
     }
   });
@@ -674,15 +691,43 @@ function buildManagedModelsConfig(channels = [], baseConfig = readModelsConfig()
       ...(baseConfig.providers || {})
     }
   };
-  const knownProviderIds = Array.isArray(options.knownProviderIds)
-    ? new Set(options.knownProviderIds)
-    : new Set((channels || []).map(getManagedProviderId));
-  pruneManagedProviders(next.providers, knownProviderIds);
+  const previousState = options.previousState || null;
+  const ownedProviderIds = getOwnedProviderIdsFromState(previousState);
+  const direct = options.direct === true;
+  const enabledChannels = (channels || []).filter(channel => (
+    channel && channel.enabled !== false && String(channel.baseUrl || '').trim()
+  ));
+  const assignedProviderIds = options.providerIdsByChannelId instanceof Map
+    ? new Set(options.providerIdsByChannelId.values())
+    : new Set(enabledChannels.map(channel => getConfiguredProviderId(channel, options)));
 
-  channels
-    .filter(channel => channel && channel.enabled !== false && channel.baseUrl)
+  if (direct) {
+    // Legacy direct writers stored ctx-<providerKey> entries. Only treat one as
+    // ours for an enabled channel whose identity matches that exact key.
+    const legacyProviderIds = new Set(enabledChannels.map(channel => (
+      `${MANAGED_PROVIDER_PREFIX}${getDirectProviderBaseId(channel)}`
+    )));
+    const legacyMatches = (providerId, entry = {}) => enabledChannels.some((channel) => {
+      if (`${MANAGED_PROVIDER_PREFIX}${getDirectProviderBaseId(channel)}` !== providerId) return false;
+      const channelBaseUrl = String(channel.baseUrl || '').trim();
+      const entryBaseUrl = String(entry.baseUrl || '').trim();
+      const channelApiKey = String(channel.apiKey || '').trim();
+      const entryApiKey = String(entry.apiKey || '').trim();
+      return Boolean((channelBaseUrl && entryBaseUrl === channelBaseUrl)
+        || (channelApiKey && entryApiKey === channelApiKey));
+    });
+    pruneManagedProviders(next.providers, assignedProviderIds, {
+      ownedProviderIds,
+      legacyProviderIds,
+      legacyMatches
+    });
+  } else {
+    pruneManagedProviders(next.providers, assignedProviderIds, { ownedProviderIds });
+  }
+
+  (direct ? sortChannelsStable(enabledChannels) : enabledChannels)
     .forEach((channel) => {
-      next.providers[getManagedProviderId(channel)] = buildProviderEntry(channel, options);
+      next.providers[getConfiguredProviderId(channel, options)] = buildProviderEntry(channel, options);
     });
 
   return next;
@@ -749,6 +794,186 @@ function getOriginalProviderId(channel = {}) {
     : providerId;
 }
 
+function getConfiguredProviderId(channel, options = {}) {
+  const assignments = options.providerIdsByChannelId;
+  const channelId = channel?.id;
+  const assigned = assignments instanceof Map
+    ? assignments.get(channelId)
+    : assignments?.[channelId];
+  if (assigned) return assigned;
+  if (options.direct === true) {
+    const assignedForOriginal = options.providerIdsByOriginalProviderId?.[getOriginalProviderId(channel)];
+    return assignedForOriginal || getOriginalProviderId(channel);
+  }
+  return getManagedProviderId(channel);
+}
+
+function isGeneratedGatewayProviderEntry(entry = {}) {
+  if (!entry || typeof entry !== 'object') return false;
+  return GENERATED_GATEWAY_BASE_URL_RE.test(String(entry.baseUrl || '').trim())
+    || GENERATED_GATEWAY_API_KEY_RE.test(String(entry.apiKey || '').trim());
+}
+
+function getChannelIdentityIds(channel = {}) {
+  const routeIds = channel?._ompGatewayRoute?.channelIds;
+  if (Array.isArray(routeIds) && routeIds.length > 0) {
+    return routeIds.map(id => String(id || '').trim()).filter(Boolean);
+  }
+  const id = String(channel?.id || '').trim();
+  return id ? [id] : [];
+}
+
+function getOwnedProviderIdsFromState(state = null) {
+  const owned = new Set();
+  if (!state || typeof state !== 'object') return owned;
+  const version = Number(state.version) || 0;
+  const ownership = state.providerOwnership && typeof state.providerOwnership === 'object'
+    && !Array.isArray(state.providerOwnership)
+    ? state.providerOwnership
+    : {};
+  Object.keys(ownership).forEach(providerId => owned.add(providerId));
+  const stateProviderIds = Array.isArray(state.providerIds) ? state.providerIds : [];
+  stateProviderIds.forEach((providerId) => {
+    if (typeof providerId !== 'string' || !providerId) return;
+    // Version 2 direct states could list native user provider ids even though
+    // the writer never owned them. Only treat prefixed legacy ids as owned.
+    if (version >= 3 || isManagedProviderId(providerId)) owned.add(providerId);
+  });
+  return owned;
+}
+
+function getDirectProviderBaseId(channel = {}) {
+  return normalizeProviderId(getOriginalProviderId(channel));
+}
+
+function getDirectProviderSuffix(channel = {}) {
+  const providerKey = String(channel.providerKey || channel.provider || channel.name || channel.id || '').trim();
+  const providerApi = String(channel.providerApi || channel.api || channel.wireApi || 'openai-completions').trim();
+  const routingGroup = String(channel.routingGroup || channel.id || '').trim();
+  const groupKey = [providerKey, providerApi, routingGroup].join('\0');
+  // Mirrors gateway-routing stablePublicId('provider', groupKey) so a legacy
+  // managed id "ctx-<base>-<suffix>" maps to the same stable native id.
+  return crypto.createHash('sha256').update(`provider\0${groupKey}`).digest('hex').slice(0, 8);
+}
+
+function sortChannelsStable(channels = []) {
+  return [...channels].sort((left, right) => {
+    const leftKey = `${String(left?.id || '')}\0${String(left?.routingGroup || '')}\0${getDirectProviderBaseId(left)}`;
+    const rightKey = `${String(right?.id || '')}\0${String(right?.routingGroup || '')}\0${getDirectProviderBaseId(right)}`;
+    if (leftKey === rightKey) return 0;
+    return leftKey < rightKey ? -1 : 1;
+  });
+}
+
+function resolveDirectProviderAssignments(channels = [], providers = {}, options = {}) {
+  const previousState = options.previousState || null;
+  const previousOwned = getOwnedProviderIdsFromState(previousState);
+  const previousChannelProviderIds = previousState?.channelProviderIds
+    && typeof previousState.channelProviderIds === 'object'
+    && !Array.isArray(previousState.channelProviderIds)
+    ? previousState.channelProviderIds
+    : {};
+  const disabled = new Set(uniqueStrings(options.effectiveDisabledProviders || []));
+  const disabledNormalized = new Set([...disabled].map(providerId => normalizeProviderId(providerId)));
+  const assignments = new Map();
+  const ownership = {};
+  const reserved = new Set();
+
+  const isAvailable = (providerId) => {
+    if (!providerId || reserved.has(providerId) || disabled.has(providerId)
+      || disabledNormalized.has(normalizeProviderId(providerId))) return false;
+    const entry = providers?.[providerId];
+    if (entry === undefined) return true;
+    return previousOwned.has(providerId) || isGeneratedGatewayProviderEntry(entry);
+  };
+
+  const eligible = sortChannelsStable((channels || []).filter(channel => (
+    channel && channel.enabled !== false && String(channel.baseUrl || '').trim()
+  )));
+
+  eligible.forEach((channel) => {
+    const previousProviderId = previousChannelProviderIds[channel.id];
+    if (!previousProviderId || isManagedProviderId(previousProviderId)) return;
+    if (!isAvailable(previousProviderId)) return;
+    assignments.set(channel.id, previousProviderId);
+    reserved.add(previousProviderId);
+  });
+
+  eligible.forEach((channel) => {
+    if (assignments.has(channel.id)) return;
+    const baseId = getDirectProviderBaseId(channel);
+    const suffixId = `${baseId}-${getDirectProviderSuffix(channel)}`;
+    const candidates = [baseId, suffixId];
+    let chosen = null;
+    for (const candidate of candidates) {
+      if (isAvailable(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (!chosen) {
+      let counter = 2;
+      while (!chosen) {
+        const candidate = `${suffixId}-${counter}`;
+        if (isAvailable(candidate)) chosen = candidate;
+        counter += 1;
+      }
+    }
+    assignments.set(channel.id, chosen);
+    reserved.add(chosen);
+  });
+
+  eligible.forEach((channel) => {
+    const providerId = assignments.get(channel.id);
+    if (!providerId) return;
+    ownership[providerId] = {
+      channelId: channel.id,
+      originalProviderId: getOriginalProviderId(channel),
+      providerKey: String(channel.providerKey || channel.provider || '').trim(),
+      routingGroup: String(channel.routingGroup || '').trim(),
+      kind: 'direct'
+    };
+  });
+
+  return { assignments, ownership };
+}
+
+function buildGatewayProviderAssignments(channels = []) {
+  const assignments = new Map();
+  const ownership = {};
+  const gatewayRouteChannels = {};
+  (channels || []).forEach((channel) => {
+    if (!channel?.baseUrl) return;
+    const providerId = getManagedProviderId(channel);
+    if (!providerId) return;
+    const identityIds = getChannelIdentityIds(channel);
+    identityIds.forEach((channelId) => assignments.set(channelId, providerId));
+    if (channel.id) assignments.set(channel.id, providerId);
+    if (channel._ompGatewayRoute) {
+      const routeChannelIds = Array.isArray(channel._ompGatewayRoute.channelIds)
+        ? channel._ompGatewayRoute.channelIds
+        : [];
+      gatewayRouteChannels[providerId] = uniqueStrings(routeChannelIds);
+    }
+    ownership[providerId] = {
+      channelId: getChannelIdentityIds(channel)[0] || channel.id,
+      originalProviderId: getOriginalProviderId(channel),
+      providerKey: String(channel.providerKey || channel.provider || '').trim(),
+      routingGroup: String(channel.routingGroup || '').trim(),
+      kind: 'gateway'
+    };
+  });
+  return { assignments, ownership, gatewayRouteChannels };
+}
+
+function collectDirectAssignmentsForChannels(channels = [], options = {}, previousState = null) {
+  const providers = options.providers && typeof options.providers === 'object' ? options.providers : {};
+  return resolveDirectProviderAssignments(channels, providers, {
+    ...options,
+    previousState
+  });
+}
+
 function collectManagedVisibility(channels = [], modelsConfig = { providers: {} }, options = {}) {
   const managedEnabledModels = [];
   const managedDisabledProviders = [];
@@ -763,7 +988,7 @@ function collectManagedVisibility(channels = [], modelsConfig = { providers: {} 
   (channels || [])
     .filter(channel => channel && channel.enabled !== false && channel.baseUrl)
     .forEach((channel) => {
-      const managedProviderId = getManagedProviderId(channel);
+      const managedProviderId = getConfiguredProviderId(channel, options);
       const providerEntry = providers[managedProviderId] || {};
       const models = Array.isArray(providerEntry.models) ? providerEntry.models : [];
       models.forEach((model) => {
@@ -788,7 +1013,7 @@ function collectManagedVisibility(channels = [], modelsConfig = { providers: {} 
       }
 
       const originalProviderId = getOriginalProviderId(channel);
-      if (originalProviderId && !isManagedProviderId(originalProviderId)) {
+      if (options.direct !== true && originalProviderId && !isManagedProviderId(originalProviderId)) {
         pushUnique(managedDisabledProviders, originalProviderId);
       }
       if (models.length === 0) {
@@ -818,7 +1043,7 @@ function collectManagedVisibility(channels = [], modelsConfig = { providers: {} 
     managedEnabledModels: visibleModels,
     managedEnabledModelsForSettings: visibleModels.length > 0
       ? visibleModels
-      : [NO_MANAGED_MODELS_SELECTOR],
+      : [options.direct === true ? NO_MANAGED_MODELS_SELECTOR.slice(MANAGED_PROVIDER_PREFIX.length) : NO_MANAGED_MODELS_SELECTOR],
     managedDisabledProviders,
     managedDefaultModel: managedDefaultModel
       || nativeOAuthVisibility.defaultModel
@@ -861,18 +1086,109 @@ function collectUserDisabledProviders(settings = {}, previousState = null) {
   return uniqueStrings([...originalDisabled, ...userAddedDuringManagedMode]);
 }
 
-function buildProviderMappings(channels = []) {
+function buildProviderMappings(channels = [], options = {}, previousState = null) {
   const originalToManaged = {};
   const managedToOriginal = {};
-  channels.forEach((channel) => {
+  const currentProviderIdByChannelId = {};
+  const currentProviderIdByOriginal = {};
+  const previousOwnedIds = getOwnedProviderIdsFromState(previousState);
+  const originalProviders = options.originalProviders
+    && typeof options.originalProviders === 'object'
+    && !Array.isArray(options.originalProviders)
+    ? options.originalProviders
+    : null;
+  const isUnownedNativeProvider = (providerId) => Boolean(
+    originalProviders
+    && Object.prototype.hasOwnProperty.call(originalProviders, providerId)
+    && !previousOwnedIds.has(providerId)
+    && !isGeneratedGatewayProviderEntry(originalProviders[providerId])
+  );
+
+  sortChannelsStable(channels).forEach((channel) => {
     const original = getOriginalProviderId(channel);
-    const managed = getManagedProviderId(channel);
-    if (!original || !managed) return;
-    if (!originalToManaged[original]) {
-      originalToManaged[original] = managed;
+    const configured = getConfiguredProviderId(channel, options);
+    if (!original || !configured) return;
+    getChannelIdentityIds(channel).forEach((channelId) => {
+      currentProviderIdByChannelId[channelId] = configured;
+    });
+    if (isUnownedNativeProvider(original) && original !== configured) {
+      // A manual provider already owns this native id; leave selectors that
+      // reference it alone instead of pointing them at a tool-owned id.
+    } else if (options.direct === true) {
+      // In direct mode a native id that belongs to the user must not be
+      // rewritten to a tool-owned collision suffix.
+      if (configured === original && !originalToManaged[original]) {
+        originalToManaged[original] = configured;
+      }
+    } else if (!originalToManaged[original]) {
+      originalToManaged[original] = configured;
     }
-    managedToOriginal[managed] = original;
+    const legacyManagedId = getManagedProviderId(channel);
+    if (!originalToManaged[legacyManagedId]) originalToManaged[legacyManagedId] = configured;
+    if (!currentProviderIdByOriginal[original]) currentProviderIdByOriginal[original] = configured;
+    managedToOriginal[configured] = original;
   });
+
+  const resolveChannelProviderId = (channelId) => (
+    currentProviderIdByChannelId[channelId] || null
+  );
+
+  // Direct ids from the previous state follow the same channel to its new id.
+  const previousChannelProviderIds = previousState?.channelProviderIds
+    && typeof previousState.channelProviderIds === 'object'
+    && !Array.isArray(previousState.channelProviderIds)
+    ? previousState.channelProviderIds
+    : {};
+  Object.entries(previousChannelProviderIds).forEach(([channelId, previousProviderId]) => {
+    const nextProviderId = resolveChannelProviderId(channelId);
+    // Persisted channel identity outranks a bare provider-key alias shared by several routes.
+    if (nextProviderId && previousProviderId && previousProviderId !== nextProviderId
+      && !isUnownedNativeProvider(previousProviderId)) {
+      originalToManaged[previousProviderId] = nextProviderId;
+    }
+  });
+
+  // A gateway route covers every channel in its routing group. Point its
+  // selectors at one deterministic member of that group after handoff.
+  const gatewayRouteChannels = previousState?.gatewayRouteChannels
+    && typeof previousState.gatewayRouteChannels === 'object'
+    && !Array.isArray(previousState.gatewayRouteChannels)
+    ? previousState.gatewayRouteChannels
+    : {};
+  Object.entries(gatewayRouteChannels).forEach(([managedProviderId, channelIds]) => {
+    const sorted = uniqueStrings(channelIds).sort();
+    const target = sorted.map(resolveChannelProviderId).find(Boolean);
+    if (target && !originalToManaged[managedProviderId]) {
+      originalToManaged[managedProviderId] = target;
+    }
+  });
+
+  Object.entries(previousState?.providerOwnership || {}).forEach(([previousProviderId, ownership]) => {
+    const target = resolveChannelProviderId(ownership?.channelId);
+    if (target && !originalToManaged[previousProviderId]) {
+      originalToManaged[previousProviderId] = target;
+    }
+  });
+
+  // Legacy states only persisted managed -> original mappings.
+  const providerIdByDirectSuffix = {};
+  sortChannelsStable(channels).forEach((channel) => {
+    const suffix = getDirectProviderSuffix(channel);
+    if (suffix && !providerIdByDirectSuffix[suffix]) {
+      providerIdByDirectSuffix[suffix] = getConfiguredProviderId(channel, options);
+    }
+  });
+  for (const [previous, original] of Object.entries(previousState?.providerMappings?.managedToOriginal || {})) {
+    let target = null;
+    const hashed = /^ctx-.+-([a-f0-9]{8})$/i.exec(String(previous || ''));
+    if (hashed && providerIdByDirectSuffix[hashed[1]]) {
+      target = providerIdByDirectSuffix[hashed[1]];
+    }
+    if (!target) target = currentProviderIdByOriginal[original];
+    if (target && !originalToManaged[previous]) {
+      originalToManaged[previous] = target;
+    }
+  }
   return { originalToManaged, managedToOriginal };
 }
 
@@ -890,26 +1206,29 @@ function rewriteSelectorTree(value, providerMap = {}) {
   if (Array.isArray(value)) return value.map(item => rewriteSelectorTree(item, providerMap));
   if (value && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, rewriteSelectorTree(item, providerMap)])
+      Object.entries(value).map(([key, item]) => [rewriteModelSelector(key, providerMap), rewriteSelectorTree(item, providerMap)])
     );
   }
   return value;
 }
 
-function removeManagedSelectorTree(value) {
+function removeManagedSelectorTree(value, managedProviderIds = null) {
   if (typeof value === 'string') {
     const providerId = String(value).split('/')[0];
+    if (managedProviderIds instanceof Set) {
+      return managedProviderIds.has(providerId) ? undefined : value;
+    }
     return isManagedProviderId(providerId) ? undefined : value;
   }
   if (Array.isArray(value)) {
     return value
-      .map(removeManagedSelectorTree)
+      .map(item => removeManagedSelectorTree(item, managedProviderIds))
       .filter(item => item !== undefined);
   }
   if (value && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value)
-        .map(([key, item]) => [key, removeManagedSelectorTree(item)])
+        .map(([key, item]) => [key, removeManagedSelectorTree(item, managedProviderIds)])
         .filter(([, item]) => item !== undefined)
     );
   }
@@ -928,7 +1247,7 @@ function splitManagedModelRef(ref) {
 
 function isVisibleManagedModel(ref, visibility = {}) {
   const selected = splitManagedModelRef(ref);
-  if (!selected || !isManagedProviderId(selected.providerId)) return false;
+  if (!selected) return false;
   const expected = `${selected.providerId}/${selected.modelId}`.toLowerCase();
   return (visibility.managedEnabledModels || []).some((item) => {
     const candidate = splitManagedModelRef(item);
@@ -952,10 +1271,8 @@ function applyManagedModelRoles(settings, visibility, mappings, _previousState =
   return roles;
 }
 
-function applyManagedFallbackChains(settings, mappings, previousState = null) {
-  const source = previousState?.active && previousState.original?.retryFallbackChainsHadValue
-    ? previousState.original.retryFallbackChains
-    : settings.retry?.fallbackChains;
+function applyManagedFallbackChains(settings, mappings) {
+  const source = settings.retry?.fallbackChains;
   if (source === undefined) return undefined;
   return rewriteSelectorTree(cloneJson(source), mappings.originalToManaged);
 }
@@ -967,7 +1284,7 @@ function syncManagedOmpVisibility(channels = [], modelsConfig = { providers: {} 
   const settings = readOmpSettingsConfig(settingsPath);
   const previousState = readManagedVisibilityState(paths);
   const visibility = collectManagedVisibility(channels, modelsConfig, options);
-  const mappings = buildProviderMappings(channels);
+  const mappings = buildProviderMappings(channels, options, previousState);
   const original = previousState?.active && previousState.original
     ? previousState.original
     : captureOriginalVisibility(settings);
@@ -979,7 +1296,7 @@ function syncManagedOmpVisibility(channels = [], modelsConfig = { providers: {} 
     ...visibility.managedDisabledProviders
   ]);
   settings.modelRoles = applyManagedModelRoles(settings, visibility, mappings, previousState, options);
-  const fallbackChains = applyManagedFallbackChains(settings, mappings, previousState);
+  const fallbackChains = applyManagedFallbackChains(settings, mappings);
   if (fallbackChains !== undefined) {
     settings.retry = settings.retry && typeof settings.retry === 'object' && !Array.isArray(settings.retry)
       ? { ...settings.retry, fallbackChains }
@@ -991,9 +1308,40 @@ function syncManagedOmpVisibility(channels = [], modelsConfig = { providers: {} 
     writeOmpSettingsConfig(settings, settingsPath);
   }
 
+  const channelProviderIds = {};
+  const providerOwnership = {};
+  const gatewayRouteChannels = {};
+  channels.filter(channel => channel?.baseUrl).forEach((channel) => {
+    const providerId = getConfiguredProviderId(channel, options);
+    if (!providerId) return;
+    getChannelIdentityIds(channel).forEach((channelId) => {
+      channelProviderIds[channelId] = providerId;
+    });
+    providerOwnership[providerId] = {
+      channelId: getChannelIdentityIds(channel)[0] || channel.id || null,
+      originalProviderId: getOriginalProviderId(channel),
+      providerKey: String(channel.providerKey || channel.provider || '').trim(),
+      routingGroup: String(channel.routingGroup || '').trim(),
+      kind: options.direct === true ? 'direct' : 'gateway'
+    };
+    const routeChannelIds = channel?._ompGatewayRoute?.channelIds;
+    if (Array.isArray(routeChannelIds) && routeChannelIds.length > 0) {
+      gatewayRouteChannels[providerId] = uniqueStrings(routeChannelIds);
+    }
+  });
+
   const state = {
     version: VISIBILITY_STATE_VERSION,
     active: true,
+    providerIds: uniqueStrings(Object.keys(providerOwnership)),
+    channelProviderIds,
+    providerOwnership,
+    gatewayRouteChannels,
+    originalProviderIds: uniqueStrings(
+      Array.isArray(options.originalProviderIds)
+        ? options.originalProviderIds
+        : previousState?.originalProviderIds || []
+    ),
     settingsPath,
     managedEnabledModels: visibility.managedEnabledModels,
     managedEnabledModelsForSettings: visibility.managedEnabledModelsForSettings,
@@ -1120,8 +1468,15 @@ function removeManagedOmpVisibility(options = {}) {
       }
     }
   } else {
+    const legacyProviders = readModelsConfig(paths.modelsYml).providers || {};
+    const legacyManagedProviderIds = new Set(
+      Object.keys(legacyProviders).filter(providerId => (
+        isManagedProviderId(providerId) && isGeneratedGatewayProviderEntry(legacyProviders[providerId])
+      ))
+    );
+    const isLegacyManagedProvider = providerId => legacyManagedProviderIds.has(providerId);
     const managedEnabled = uniqueStrings(settings.enabledModels)
-      .filter(model => isManagedProviderId(String(model).split('/')[0]));
+      .filter(model => isLegacyManagedProvider(String(model).split('/')[0]));
     if (managedEnabled.length > 0) {
       settingsBackupPath = createModelsBackupIfNeeded(settingsPath, options);
       settings.enabledModels = uniqueStrings(settings.enabledModels)
@@ -1136,7 +1491,7 @@ function removeManagedOmpVisibility(options = {}) {
       const roles = Object.fromEntries(
         Object.entries(settings.modelRoles).filter(([, model]) => {
           const providerId = String(model || '').split('/')[0];
-          return !isManagedProviderId(providerId);
+          return !isLegacyManagedProvider(providerId);
         })
       );
       if (Object.keys(roles).length !== Object.keys(settings.modelRoles).length) {
@@ -1152,7 +1507,7 @@ function removeManagedOmpVisibility(options = {}) {
 
     const currentFallback = settings.retry?.fallbackChains;
     if (currentFallback !== undefined) {
-      const fallbackChains = removeManagedSelectorTree(currentFallback);
+      const fallbackChains = removeManagedSelectorTree(currentFallback, legacyManagedProviderIds);
       if (JSON.stringify(fallbackChains) !== JSON.stringify(currentFallback)) {
         settingsBackupPath = settingsBackupPath || createModelsBackupIfNeeded(settingsPath, options);
         if (fallbackChains && typeof fallbackChains === 'object' && Object.keys(fallbackChains).length > 0) {
@@ -1202,14 +1557,37 @@ function writeManagedOmpProviders(channels = [], options = {}) {
     buildWarnings.push(`OMP channel "${channel.name || channel.id}" was not managed: ${channel.reason}.`);
   });
   try {
-    const config = buildManagedModelsConfig(effectiveChannels, readModelsConfig(paths.modelsYml), {
+    const baseConfig = readModelsConfig(paths.modelsYml);
+    const previousState = readManagedVisibilityState(paths);
+    const settingsSnapshot = readOmpSettingsConfig(settingsPath);
+    const originalProviderIds = previousState && Array.isArray(previousState.originalProviderIds)
+      ? previousState.originalProviderIds
+      : Object.keys(baseConfig.providers || {});
+    const effectiveDisabledProviders = collectUserDisabledProviders(settingsSnapshot, previousState);
+    const directAssignments = options.direct === true
+      ? collectDirectAssignmentsForChannels(effectiveChannels, {
+        providers: baseConfig.providers || {},
+        effectiveDisabledProviders
+      }, previousState)
+      : null;
+    const providerIdsByChannelId = directAssignments
+      ? directAssignments.assignments
+      : buildGatewayProviderAssignments(effectiveChannels).assignments;
+    const planOptions = {
       ...options,
+      previousState,
+      originalProviderIds,
+      originalProviders: baseConfig.providers || {},
+      providerIdsByChannelId
+    };
+    const config = buildManagedModelsConfig(effectiveChannels, baseConfig, {
+      ...planOptions,
       warnings: buildWarnings
     });
     const backupPath = createModelsBackupIfNeeded(paths.modelsYml, options);
     writeModelsConfig(config, paths.modelsYml);
     const visibility = syncManagedOmpVisibility(effectiveChannels, config, {
-      ...options,
+      ...planOptions,
       nativeOAuthChannels: channels.filter(isNativeOmpOAuthChannel)
     });
     const validation = options.validateWithCli === true
@@ -1252,9 +1630,16 @@ function removeManagedOmpProviders(options = {}) {
   const snapshots = captureFileSnapshots([paths.modelsYml, settingsPath, statePath]);
   try {
     const config = readModelsConfig(paths.modelsYml);
+    const state = readManagedVisibilityState(paths);
+    const originalProviderIds = new Set(
+      Array.isArray(state?.originalProviderIds) ? state.originalProviderIds : []
+    );
+    const removableProviderIds = new Set(
+      [...getOwnedProviderIdsFromState(state)].filter(providerId => !originalProviderIds.has(providerId))
+    );
     const visibility = removeManagedOmpVisibility(options);
     const before = Object.keys(config.providers || {}).length;
-    pruneManagedProviders(config.providers);
+    pruneManagedProviders(config.providers, null, { ownedProviderIds: removableProviderIds });
     const after = Object.keys(config.providers || {}).length;
     let backupPath = null;
     let validation = {
@@ -1293,13 +1678,34 @@ function removeManagedOmpProviders(options = {}) {
   }
 }
 
+function getChannelConfiguredProviderId(channel = {}, providers = null) {
+  const state = readManagedVisibilityState();
+  const mapped = state?.channelProviderIds?.[channel?.id];
+  if (mapped) return mapped;
+  const ownership = state?.providerOwnership && typeof state.providerOwnership === 'object'
+    ? state.providerOwnership
+    : {};
+  const ownedId = Object.keys(ownership).find(providerId => (
+    ownership[providerId]?.channelId === channel?.id
+  ));
+  if (ownedId) return ownedId;
+  const managed = getManagedProviderId(channel);
+  if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
+    if (Object.prototype.hasOwnProperty.call(providers, managed)) return managed;
+    const original = getOriginalProviderId(channel);
+    if (Object.prototype.hasOwnProperty.call(providers, original)) return original;
+  }
+  return managed;
+}
+
 function isManagedOmpProvidersActive() {
   const paths = getOmpPaths();
   if (!fs.existsSync(paths.modelsYml)) {
     return false;
   }
   const config = readModelsConfig(paths.modelsYml);
-  return Object.keys(config.providers || {}).some(isManagedProviderId);
+  return Object.keys(config.providers || {}).some(isManagedProviderId)
+    || (readManagedVisibilityState(paths)?.providerIds || []).some(providerId => config.providers?.[providerId]);
 }
 
 function buildManagedExtensionSource(channels = []) {
@@ -1315,9 +1721,13 @@ module.exports = {
   buildManagedExtensionSource,
   buildManagedModelsConfig,
   buildProviderEntry,
+  getChannelConfiguredProviderId,
   getOmpCatalogModels,
   getManagedProviderId,
   getLastManagedOmpSyncResult,
+  isManagedProviderId,
+  isProviderEntryGeneratedGateway: isGeneratedGatewayProviderEntry,
+  readManagedVisibilityState,
   isManagedOmpProvidersActive,
   isManagedProviderExtensionActive: isManagedOmpProvidersActive,
   isManagedProviderId,

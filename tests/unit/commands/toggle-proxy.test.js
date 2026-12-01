@@ -297,4 +297,148 @@ describe('toggle-proxy command helpers', () => {
     expect(nativeConfigDriver.deleteBackup).toHaveBeenCalled();
     prompt.mockRestore();
   });
+
+  test('does not apply another channel after the OpenCode Driver restores direct config', async () => {
+    runtimePlatform = 'opencode';
+    const events = [];
+    const nativeState = { model: 'my-local/qwen' };
+    const proxyDriver = {
+      getCliMetadata: () => ({ defaultPort: 20091, managedProviderConfig: false }),
+      status: vi.fn(() => ({ running: true, port: 20091 })),
+      start: vi.fn(),
+      stop: vi.fn(async () => {
+        events.push('stop');
+        nativeState.model = 'my-local/qwen';
+      })
+    };
+    const channelDriver = {
+      getCliMetadata: () => ({ managedProviderConfig: false, multiChannelDirect: true }),
+      list: vi.fn(() => ({
+        status: 'ok',
+        data: { channels: [{ id: 'alpha', name: 'Alpha' }] }
+      })),
+      applyNativeConfig: vi.fn(() => {
+        nativeState.model = 'alpha/gpt-4o';
+        events.push('apply');
+      })
+    };
+    const nativeConfigDriver = {
+      setProxyConfig: vi.fn(),
+      hasBackup: vi.fn(() => true),
+      restoreSettings: vi.fn(() => events.push('restore')),
+      deleteBackup: vi.fn(() => events.push('delete'))
+    };
+    runtimeDriverFactory = (_platform, capability) => (
+      capability === 'proxy'
+        ? proxyDriver
+        : capability === 'channels'
+          ? channelDriver
+          : capability === 'nativeConfig'
+            ? nativeConfigDriver
+            : null
+    );
+    const prompt = vi.spyOn(inquirer, 'prompt')
+      .mockResolvedValueOnce({ confirm: true })
+      .mockResolvedValueOnce({ continue: '' });
+
+    await require('../../../src/commands/toggle-proxy').handleToggleProxy();
+
+    expect(events).toEqual(['stop', 'delete']);
+    expect(channelDriver.list).not.toHaveBeenCalled();
+    expect(channelDriver.applyNativeConfig).not.toHaveBeenCalled();
+    expect(nativeState.model).toBe('my-local/qwen');
+    prompt.mockRestore();
+  });
+
+  test('still applies the restored channel for platforms without multi-channel direct restore', async () => {
+    runtimePlatform = 'claude';
+    const events = [];
+    const proxyDriver = {
+      getCliMetadata: () => ({ defaultPort: 20088, managedProviderConfig: false }),
+      status: vi.fn(() => ({ running: true, port: 20088 })),
+      start: vi.fn(),
+      stop: vi.fn(async () => { events.push('stop'); })
+    };
+    const channelDriver = {
+      getCliMetadata: () => ({ managedProviderConfig: false }),
+      list: vi.fn(() => ({
+        status: 'ok',
+        data: { channels: [{ id: 'alpha', name: 'Alpha' }] }
+      })),
+      applyNativeConfig: vi.fn(() => {
+        events.push('apply');
+        return { id: 'alpha', name: 'Alpha' };
+      })
+    };
+    const nativeConfigDriver = {
+      setProxyConfig: vi.fn(),
+      hasBackup: vi.fn(() => false)
+    };
+    runtimeDriverFactory = (_platform, capability) => (
+      capability === 'proxy'
+        ? proxyDriver
+        : capability === 'channels'
+          ? channelDriver
+          : capability === 'nativeConfig'
+            ? nativeConfigDriver
+            : null
+    );
+    const prompt = vi.spyOn(inquirer, 'prompt')
+      .mockResolvedValueOnce({ confirm: true })
+      .mockResolvedValueOnce({ continue: '' });
+
+    await require('../../../src/commands/toggle-proxy').handleToggleProxy();
+
+    expect(events).toEqual(['stop', 'apply']);
+    expect(channelDriver.applyNativeConfig).toHaveBeenCalledWith('alpha');
+    prompt.mockRestore();
+  });
+
+  test('keeps OpenCode stop errors caught without applying a channel', async () => {
+    runtimePlatform = 'opencode';
+    const events = [];
+    const proxyDriver = {
+      getCliMetadata: () => ({ defaultPort: 20091, managedProviderConfig: false }),
+      status: vi.fn(() => ({ running: true, port: 20091 })),
+      start: vi.fn(),
+      stop: vi.fn(async () => {
+        events.push('stop');
+        throw new Error('native configuration is not writable');
+      })
+    };
+    const channelDriver = {
+      getCliMetadata: () => ({ managedProviderConfig: false, multiChannelDirect: true }),
+      list: vi.fn(() => ({
+        status: 'ok',
+        data: { channels: [{ id: 'alpha', name: 'Alpha' }] }
+      })),
+      applyNativeConfig: vi.fn(() => events.push('apply'))
+    };
+    const nativeConfigDriver = {
+      setProxyConfig: vi.fn(),
+      hasBackup: vi.fn(() => true),
+      restoreSettings: vi.fn(),
+      deleteBackup: vi.fn(() => events.push('delete'))
+    };
+    runtimeDriverFactory = (_platform, capability) => (
+      capability === 'proxy'
+        ? proxyDriver
+        : capability === 'channels'
+          ? channelDriver
+          : capability === 'nativeConfig'
+            ? nativeConfigDriver
+            : null
+    );
+    const prompt = vi.spyOn(inquirer, 'prompt')
+      .mockResolvedValueOnce({ confirm: true })
+      .mockResolvedValueOnce({ continue: '' });
+
+    await expect(require('../../../src/commands/toggle-proxy').handleToggleProxy()).resolves.toBeUndefined();
+
+    expect(events).toEqual(['stop']);
+    expect(channelDriver.applyNativeConfig).not.toHaveBeenCalled();
+    expect(nativeConfigDriver.deleteBackup).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledTimes(2);
+    prompt.mockRestore();
+  });
 });

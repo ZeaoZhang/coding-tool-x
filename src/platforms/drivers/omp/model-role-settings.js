@@ -7,6 +7,9 @@ const {
   writeOmpSettingsAtomic
 } = require('./config');
 const { getPlatformCatalog } = require('../../../server/services/platform-catalog');
+const {
+  getChannelConfiguredProviderId
+} = require('./native-config-implementation');
 
 const OMP_MODEL_ROLE_KEYS = Object.freeze([
   'default',
@@ -96,12 +99,6 @@ function getManagedProviderId(channel = {}) {
   return normalizedId.startsWith('ctx-') ? normalizedId : `ctx-${normalizedId}`;
 }
 
-function findConfiguredProviderId(providers, managedProviderId) {
-  const target = normalizeProviderId(managedProviderId);
-  return Object.keys(providers).find(providerId => normalizeProviderId(providerId) === target)
-    || managedProviderId;
-}
-
 function collectNativeOAuthModelOptions(channel) {
   const rawProviderId = String(channel.oauthProviderId || channel.authRef?.providerId || '').trim();
   if (!rawProviderId) return [];
@@ -116,9 +113,27 @@ function collectNativeOAuthModelOptions(channel) {
   return uniqueModelIds(candidates).map(modelId => `${providerId}/${modelId}`);
 }
 
+function getChannelProviderAliases(channel, providers) {
+  const managed = normalizeProviderId(getManagedProviderId(channel));
+  const aliases = new Set([managed]);
+  if (managed.startsWith('ctx-')) aliases.add(managed.slice(4));
+  const configured = String(getChannelConfiguredProviderId(channel, providers) || '').trim();
+  if (configured) {
+    aliases.add(configured);
+    const normalizedConfigured = normalizeProviderId(configured);
+    aliases.add(normalizedConfigured);
+    if (normalizedConfigured.startsWith('ctx-')) aliases.add(normalizedConfigured.slice(4));
+  }
+  const oauthProviderId = String(channel.oauthProviderId || channel.authRef?.providerId || '').trim();
+  if (oauthProviderId) {
+    aliases.add(oauthProviderId);
+    aliases.add(normalizeProviderId(oauthProviderId));
+  }
+  return aliases;
+}
+
 function collectManagedChannelModelOptions(channel, providers) {
-  const managedProviderId = getManagedProviderId(channel);
-  const configuredProviderId = findConfiguredProviderId(providers, managedProviderId);
+  const configuredProviderId = getChannelConfiguredProviderId(channel, providers);
   const configuredModels = providers[configuredProviderId]?.models;
   const channelModels = [
     ...(Array.isArray(channel.models) ? channel.models : []),
@@ -322,24 +337,42 @@ function splitModelRef(ref) {
   return { providerId: raw.slice(0, slash), model: raw.slice(slash + 1) };
 }
 
-function findChannelByProviderId(channels, providerId) {
-  const target = normalizeProviderId(providerId);
-  return channels.find(channel => normalizeProviderId(getManagedProviderId(channel)) === target) || null;
+function findChannelByProviderId(channels, providerId, providers) {
+  const target = String(providerId || '').trim();
+  const normalizedTarget = normalizeProviderId(target);
+  // Persisted per-channel ids are authoritative. A legacy provider-key alias on
+  // another channel must not win when this id is exactly one channel's id.
+  const exact = channels.find((channel) => {
+    const configured = normalizeProviderId(getChannelConfiguredProviderId(channel, providers));
+    return configured === normalizedTarget;
+  });
+  if (exact) return exact;
+  const legacy = channels.find(channel => {
+    const aliases = getChannelProviderAliases(channel, providers);
+    return aliases.has(target) || aliases.has(normalizedTarget);
+  });
+  return legacy || null;
 }
 
-function refToUiTarget(channels, ref) {
+function refToUiTarget(channels, ref, providers) {
   const { providerId, model } = splitModelRef(ref);
-  const channel = findChannelByProviderId(channels, providerId);
+  const channel = findChannelByProviderId(channels, providerId, providers);
   return channel
     ? { channelId: channel.id, model }
     : { channelId: `provider:${normalizeProviderId(providerId)}`, model };
 }
 
-function uiTargetToRef(channels, target) {
+function uiTargetToRef(channels, target, providers) {
   const model = String(target?.model || '').trim();
   const channelId = String(target?.channelId || '').trim();
   const channel = channels.find(item => item.id === channelId);
-  if (channel) return `${normalizeProviderId(getManagedProviderId(channel))}/${model}`;
+  if (channel) {
+    const nativeOAuth = channel.authMode === 'oauth' && !String(channel.baseUrl || '').trim();
+    const providerId = nativeOAuth
+      ? normalizeProviderId(channel.oauthProviderId || channel.authRef?.providerId)
+      : getChannelConfiguredProviderId(channel, providers);
+    return `${providerId}/${model}`;
+  }
   if (channelId.startsWith('provider:')) return `${channelId.slice('provider:'.length)}/${model}`;
   return `${normalizeProviderId(channelId)}/${model}`;
 }
@@ -355,14 +388,15 @@ function describeUiTarget(channels, target) {
 function readOmpFallbackChainsForUi() {
   const native = readOmpFallbackChainSettings();
   const channels = readEnabledOmpChannels();
+  const providers = readYamlFile(getOmpPaths().modelsYml, {}).providers || {};
   const chains = native.chains.map(chain => ({
     from: chain.trigger,
-    targets: chain.models.map(model => refToUiTarget(channels, model))
+    targets: chain.models.map(model => refToUiTarget(channels, model, providers))
   }));
   const modelOptions = [];
   const seen = new Set();
   for (const ref of native.modelOptions) {
-    const target = refToUiTarget(channels, ref);
+    const target = refToUiTarget(channels, ref, providers);
     const key = `${target.channelId}\u0000${target.model}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -374,11 +408,12 @@ function readOmpFallbackChainsForUi() {
 /** 给 UI 的写：把统一形状还原成 OMP 原生的 { trigger, models[] } */
 function updateOmpFallbackChainsForUi(rules) {
   const channels = readEnabledOmpChannels();
+  const providers = readYamlFile(getOmpPaths().modelsYml, {}).providers || {};
   const nativeChains = (Array.isArray(rules) ? rules : [])
     .map(rule => ({
       trigger: String(rule?.from || '').trim(),
       models: (Array.isArray(rule?.targets) ? rule.targets : [])
-        .map(target => uiTargetToRef(channels, target))
+        .map(target => uiTargetToRef(channels, target, providers))
         .filter(Boolean)
     }))
     .filter(chain => chain.trigger && chain.models.length > 0);
