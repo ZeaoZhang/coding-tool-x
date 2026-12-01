@@ -67,6 +67,36 @@ describe('BaseChannelPanel', () => {
 
     expect(mocks.fetchChannels).toHaveBeenCalledTimes(1)
   })
+
+  it('locks an existing channel authentication mode without locking its API format', async () => {
+    mocks.fetchChannels.mockResolvedValue({ channels: [] })
+    mocks.getUIConfig.mockResolvedValue({ channelCollapse: { claude: {} } })
+    mocks.getChannelBalances.mockResolvedValue({ enabled: false, balances: {} })
+    const wrapper = mount(BaseChannelPanel, {
+      props: { type: 'claude' },
+      attachTo: document.body,
+      global: { plugins: [createPinia()], stubs: { ChannelCard: true } }
+    })
+    try {
+      await vi.waitFor(() => expect(mocks.fetchChannels).toHaveBeenCalledTimes(1))
+      wrapper.vm.actions.handleEdit({
+        id: 'existing', name: 'Existing API channel', authMode: 'api_key',
+        baseUrl: 'https://api.example.test', apiKey: 'key'
+      })
+      await vi.waitFor(() => {
+        const fields = [...document.querySelectorAll('.n-modal .n-form-item')]
+        const auth = fields.find(field => field.querySelector('label')?.textContent.includes('认证方式'))
+        const api = fields.find(field => field.querySelector('label')?.textContent.includes('API 格式'))
+        expect(auth).toBeDefined()
+        expect(api).toBeDefined()
+        expect(auth?.querySelector('.n-base-selection--disabled')).not.toBeNull()
+        expect(api?.querySelector('.n-base-selection')).not.toBeNull()
+        expect(api?.querySelector('.n-base-selection--disabled')).toBeNull()
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
 
 describe('BaseChannelPanel model metadata', () => {

@@ -371,6 +371,7 @@ function buildModelFetchSignature() {
     providerApi: form.providerApi || '',
     wireApi: form.wireApi || '',
     targetApi: form.targetApi || '',
+    apiFormat: form.apiFormat || '',
     gatewaySourceType: form.gatewaySourceType || '',
     authMode: form.authMode || '',
     oauthProviderId: form.oauthProviderId || '',

@@ -497,7 +497,7 @@ describe('startProxyServer', () => {
     expect(recordRequest).not.toHaveBeenCalled();
   });
 
-  it('uses chat completions for non-official OpenAI-compatible Claude routes so reply and cache tokens survive', async () => {
+  it('uses the selected chat completions API so reply and cache tokens survive', async () => {
     upstreamServer = http.createServer((req, res) => {
       let requestBody = '';
       req.on('data', (chunk) => {
@@ -547,7 +547,7 @@ describe('startProxyServer', () => {
       name: 'OpenAI Claude Gateway',
       baseUrl: `http://127.0.0.1:${upstreamServer.address().port}/v1`,
       gatewaySourceType: 'openai_compatible',
-      targetApi: 'responses'
+      targetApi: 'chat.completions'
     });
 
     proxyModule = require(PROXY_SERVER_PATH);
@@ -587,6 +587,49 @@ describe('startProxyServer', () => {
       }
     });
     expect(recordRequest).not.toHaveBeenCalled();
+  });
+
+  it('honors Responses API on a third-party Claude gateway', async () => {
+    let upstreamPath;
+    let upstreamBody;
+    upstreamServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => { body += chunk.toString('utf8'); });
+      req.on('end', () => {
+        upstreamPath = req.url;
+        upstreamBody = JSON.parse(body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'resp_selected',
+          object: 'response',
+          model: 'gateway-model',
+          status: 'completed',
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'pong' }] }],
+          usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 }
+        }));
+      });
+    });
+    await new Promise(resolve => upstreamServer.listen(0, '127.0.0.1', resolve));
+    allocateChannel.mockResolvedValue({
+      id: 'channel-responses',
+      name: 'Third-party Responses',
+      baseUrl: `http://127.0.0.1:${upstreamServer.address().port}/v1`,
+      gatewaySourceType: 'openai_compatible',
+      targetApi: 'responses'
+    });
+    proxyModule = require(PROXY_SERVER_PATH);
+    await proxyModule.startProxyServer();
+    const response = await postJson(proxyPort, '/v1/messages', {
+      model: 'gateway-model', stream: false, max_tokens: 32,
+      messages: [{ role: 'user', content: 'Reply with exactly: pong' }]
+    });
+
+    expect(upstreamPath).toBe('/v1/responses');
+    expect(upstreamBody).toEqual(expect.objectContaining({ model: 'gateway-model', input: expect.any(Array) }));
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toEqual(expect.objectContaining({
+      type: 'message', content: [{ type: 'text', text: 'pong' }], stop_reason: 'end_turn'
+    }));
   });
 
   it('streams chat completion tool calls back as Claude SSE events and records full usage', async () => {
@@ -693,7 +736,7 @@ describe('startProxyServer', () => {
       name: 'OpenAI Claude Stream',
       baseUrl: `http://127.0.0.1:${upstreamServer.address().port}/v1`,
       gatewaySourceType: 'openai_compatible',
-      targetApi: 'responses'
+      targetApi: 'chat.completions'
     });
 
     proxyModule = require(PROXY_SERVER_PATH);

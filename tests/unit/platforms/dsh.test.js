@@ -50,8 +50,32 @@ function dshPaths(home) {
 
 describe('DSH platform integration', () => {
   let tempHome;
+  const sharedStatsPath = require.resolve('../../../src/server/services/statistics-service');
+  const dshStatsPath = require.resolve('../../../src/platforms/drivers/dsh/statistics-implementation');
+  let statisticsModules;
+
+  beforeEach(() => {
+    statisticsModules = new Map([sharedStatsPath, dshStatsPath].map(modulePath => [modulePath, require.cache[modulePath]]));
+    // Session-derived statistics must not read or write the developer's shared usage store.
+    require.cache[sharedStatsPath] = {
+      id: sharedStatsPath,
+      filename: sharedStatsPath,
+      loaded: true,
+      exports: {
+        recordRequest: vi.fn(),
+        getStatistics: () => ({}),
+        getDailyStatistics: () => ({}),
+        getTodayStatistics: () => ({})
+      }
+    };
+    delete require.cache[dshStatsPath];
+  });
 
   afterEach(() => {
+    for (const [modulePath, cached] of statisticsModules) {
+      if (cached) require.cache[modulePath] = cached;
+      else delete require.cache[modulePath];
+    }
     if (tempHome) fs.rmSync(tempHome, { recursive: true, force: true });
     tempHome = null;
   });

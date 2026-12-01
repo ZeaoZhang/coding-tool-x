@@ -30,21 +30,9 @@ function normalizeClaudeTargetApi(value) {
   return 'responses';
 }
 
-function isOfficialOpenAiBaseUrl(baseUrl = '') {
-  try {
-    const parsed = new URL(String(baseUrl || '').trim());
-    return String(parsed.hostname || '').trim().toLowerCase() === 'api.openai.com';
-  } catch {
-    return false;
-  }
-}
 
 function resolveClaudeGatewayTargetApi(channel = {}) {
-  const configured = normalizeClaudeTargetApi(channel?.targetApi);
-  if (configured === 'responses' && !isOfficialOpenAiBaseUrl(channel?.baseUrl)) {
-    return 'chat.completions';
-  }
-  return configured;
+  return normalizeClaudeTargetApi(channel.targetApi);
 }
 
 function buildOpenAiTargetUrl(baseUrl = '', endpoint = '/v1/responses') {
