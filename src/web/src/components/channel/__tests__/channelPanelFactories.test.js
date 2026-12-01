@@ -11,6 +11,12 @@ const {
   fetchChannelCatalogMetadata,
   fetchOmpChannelModels,
   fetchOpenCodeChannelModels,
+  createClaudeChannel,
+  updateClaudeChannel,
+  createCodexChannel,
+  updateCodexChannel,
+  createGeminiChannel,
+  updateGeminiChannel,
   createOpenCodeChannel,
   createOmpChannel,
   updateOmpChannel,
@@ -32,6 +38,12 @@ const {
   fetchChannelCatalogMetadata: vi.fn(),
   fetchOmpChannelModels: vi.fn(),
   fetchOpenCodeChannelModels: vi.fn(),
+  createClaudeChannel: vi.fn(),
+  updateClaudeChannel: vi.fn(),
+  createCodexChannel: vi.fn(),
+  updateCodexChannel: vi.fn(),
+  createGeminiChannel: vi.fn(),
+  updateGeminiChannel: vi.fn(),
   createOpenCodeChannel: vi.fn(),
   createOmpChannel: vi.fn(),
   updateOmpChannel: vi.fn(),
@@ -47,9 +59,15 @@ const {
 vi.mock('../../../api/channels', async () => ({
   ...(await vi.importActual('../../../api/channels')),
   getChannels: fetchClaudeChannels,
+  createChannel: createClaudeChannel,
+  updateChannel: updateClaudeChannel,
   fetchChannelModels,
   getCodexChannels: fetchCodexChannels,
+  createCodexChannel,
+  updateCodexChannel,
   getGeminiChannels: fetchGeminiChannels,
+  createGeminiChannel,
+  updateGeminiChannel,
   getOpenCodeChannels: fetchOpenCodeChannels,
   getOmpChannels: fetchOmpChannels,
   fetchOmpCatalogMetadata,
@@ -99,6 +117,12 @@ describe('channel panel model catalogs', () => {
     probeOmpChannelModels.mockReset()
     probeOpenCodeChannelModels.mockReset()
     createOmpChannel.mockReset().mockResolvedValue({ id: 'created' })
+    createClaudeChannel.mockReset().mockResolvedValue({ id: 'created-claude' })
+    updateClaudeChannel.mockReset().mockResolvedValue({ id: 'updated-claude' })
+    createCodexChannel.mockReset().mockResolvedValue({ id: 'created-codex' })
+    updateCodexChannel.mockReset().mockResolvedValue({ id: 'updated-codex' })
+    createGeminiChannel.mockReset().mockResolvedValue({ id: 'created-gemini' })
+    updateGeminiChannel.mockReset().mockResolvedValue({ id: 'updated-gemini' })
     createOpenCodeChannel.mockReset().mockResolvedValue({ id: 'created-opencode' })
     updateOmpChannel.mockReset().mockResolvedValue({ id: 'updated' })
     createDshChannel.mockReset().mockResolvedValue({ id: 'created-dsh' })
@@ -146,14 +170,307 @@ describe('channel panel model catalogs', () => {
     expect(fetchOmpChannels).toHaveBeenCalledTimes(1)
   })
 
-  it('describes compatible OMP routing groups in the channel form', () => {
-    const config = channelPanelFactories.omp()
-    const routingField = config.formSections
-      .flatMap(section => section.fields)
-      .find(field => field.key === 'routingGroup')
+  it('exposes API protocol and auth controls in basic information without presets', () => {
+    const protocols = {
+      claude: {
+        key: 'apiFormat',
+        value: 'anthropic-messages',
+        options: ['anthropic-messages', 'openai-responses', 'openai-completions']
+      },
+      codex: {
+        key: 'wireApi',
+        value: 'responses',
+        options: ['responses']
+      },
+      gemini: {
+        key: 'apiFormat',
+        value: 'gemini_api',
+        options: ['gemini_api', 'vertex_ai_v1']
+      },
+      omp: {
+        key: 'providerApi',
+        value: 'openai-completions',
+        options: [
+          'openai-completions',
+          'openai-responses',
+          'openai-codex-responses',
+          'azure-openai-responses',
+          'anthropic-messages',
+          'google-generative-ai',
+          'google-gemini-cli',
+          'google-vertex'
+        ]
+      }
+    }
 
-    expect(routingField.description).toContain('相同 Provider')
-    expect(routingField.description).toContain('API 协议')
+    for (const platform of ['claude', 'codex', 'gemini', 'omp']) {
+      const config = channelPanelFactories[platform]()
+      const fields = config.formSections.flatMap(section => section.fields)
+      const form = config.getInitialForm()
+      const oauthForm = { ...form, authMode: 'oauth', oauthGatewayMode: false }
+
+      expect(config.presets).toBeUndefined()
+      expect(config.presetCategories).toBeUndefined()
+      expect(config.getPresetById).toBeUndefined()
+      expect(config.onPresetChange).toBeUndefined()
+      expect(fields.some(field => field.type === 'preset')).toBe(false)
+      expect(fields.some(field => field.key === 'presetId')).toBe(false)
+      expect(form.presetId).toBeUndefined()
+      expect(form.authMode).toBe('api_key')
+      expect(form.name).toBe('')
+      expect(form.baseUrl).toBe('')
+      expect(form.websiteUrl).toBe('')
+      if (platform === 'codex' || platform === 'omp') {
+        expect(form.providerKey).toBe('')
+      }
+
+      const authSelect = fields.find(field => field.key === 'authMode' && field.type === 'select')
+      expect(authSelect).toBeDefined()
+      expect(authSelect.options.map(option => option.value)).toEqual(['api_key', 'oauth'])
+      expect(authSelect.disabledOnEdit).toBe(true)
+
+      const protocol = protocols[platform]
+      const protocolField = fields.find(field => field.key === protocol.key)
+      expect(protocolField).toEqual(expect.objectContaining({ type: 'select' }))
+      expect(protocolField.options.map(option => option.value))
+        .toEqual(expect.arrayContaining(protocol.options))
+      expect(form[protocol.key]).toBe(protocol.value)
+
+      const authField = fields.find(field => field.type === 'channel-auth')
+      expect(authField).toBeDefined()
+      expect(authField.showWhen(oauthForm)).toBe(true)
+      expect(authField.showWhen(form)).toBe(false)
+
+      for (const key of ['baseUrl', 'apiKey', 'providerKey', 'websiteUrl']) {
+        const field = fields.find(item => item.key === key)
+        if (!field) continue
+        expect(field.showWhen(form)).toBe(true)
+        expect(field.showWhen(oauthForm)).toBe(false)
+      }
+    }
+  })
+
+  it('reveals OMP gateway credentials only when the OAuth gateway switch is on', () => {
+    const config = channelPanelFactories.omp()
+    const fields = config.formSections.flatMap(section => section.fields)
+    const form = config.getInitialForm()
+    const oauthForm = { ...form, authMode: 'oauth', oauthGatewayMode: false }
+    const gatewayForm = { ...oauthForm, oauthGatewayMode: true }
+    const byKey = key => fields.find(field => field.key === key)
+
+    const gatewaySwitch = byKey('oauthGatewayMode')
+    expect(gatewaySwitch).toBeDefined()
+    expect(gatewaySwitch.showWhen(oauthForm)).toBe(true)
+    expect(gatewaySwitch.showWhen(form)).toBe(false)
+
+    const authField = fields.find(field => field.type === 'channel-auth')
+    expect(authField.showWhen(oauthForm)).toBe(true)
+    expect(authField.showWhen(gatewayForm)).toBe(true)
+
+    for (const key of ['baseUrl', 'apiKey', 'providerKey']) {
+      expect(byKey(key).showWhen(oauthForm)).toBe(false)
+      expect(byKey(key).showWhen(gatewayForm)).toBe(true)
+    }
+  })
+
+  it('maps legacy Claude gateway settings onto the API format selector', () => {
+    const config = channelPanelFactories.claude()
+    const cases = [
+      [{ gatewaySourceType: 'openai_compatible', targetApi: 'responses' }, 'openai-responses'],
+      [{ gatewaySourceType: 'openai_compatible', targetApi: 'chat.completions' }, 'openai-completions'],
+      [{ gatewaySourceType: 'claude' }, 'anthropic-messages'],
+      [{}, 'anthropic-messages']
+    ]
+
+    for (const [channel, expected] of cases) {
+      expect(config.mapChannelToForm(channel).apiFormat).toBe(expected)
+    }
+  })
+
+  it('derives Claude gateway source and target API from the selected API format', async () => {
+    const config = channelPanelFactories.claude()
+    const baseForm = {
+      ...config.getInitialForm(),
+      name: 'Claude format',
+      baseUrl: 'https://api.example.test/v1',
+      apiKey: 'sk-test'
+    }
+    const cases = [
+      ['anthropic-messages', 'claude', null],
+      ['openai-responses', 'openai_compatible', 'responses'],
+      ['openai-completions', 'openai_compatible', 'chat.completions']
+    ]
+
+    for (const [apiFormat, gatewaySourceType, targetApi] of cases) {
+      await config.api.create({ ...baseForm, apiFormat })
+      const payload = createClaudeChannel.mock.calls.at(-1)[4]
+      expect(payload).toEqual(expect.objectContaining({ gatewaySourceType }))
+      if (targetApi) expect(payload.targetApi).toBe(targetApi)
+    }
+  })
+
+  it('round-trips a legacy Claude OpenAI-compatible channel through edit and save', async () => {
+    const config = channelPanelFactories.claude()
+    const channel = {
+      id: 'legacy-claude',
+      name: 'Legacy Claude',
+      baseUrl: 'https://legacy.example.test/v1',
+      apiKey: 'sk-legacy',
+      gatewaySourceType: 'openai_compatible',
+      targetApi: 'chat.completions'
+    }
+
+    const form = config.mapChannelToForm(channel)
+    expect(form.apiFormat).toBe('openai-completions')
+
+    await config.api.update(channel, form)
+
+    expect(updateClaudeChannel).toHaveBeenCalledWith(
+      'legacy-claude',
+      expect.objectContaining({
+        gatewaySourceType: 'openai_compatible',
+        targetApi: 'chat.completions'
+      })
+    )
+  })
+
+  it('maps and saves the Codex wire API', async () => {
+    const config = channelPanelFactories.codex()
+
+    expect(config.mapChannelToForm({}).wireApi).toBe('responses')
+    expect(config.mapChannelToForm({ wireApi: 'chat.completions' }).wireApi)
+      .toBe('chat.completions')
+
+    const form = {
+      ...config.getInitialForm(),
+      name: 'Codex chat',
+      providerKey: 'codex-chat',
+      baseUrl: 'https://codex.example.test/v1',
+      apiKey: 'sk-codex',
+      websiteUrl: '',
+      wireApi: 'chat.completions'
+    }
+
+    await config.api.create(form)
+    expect(createCodexChannel).toHaveBeenCalledWith(
+      'Codex chat',
+      'codex-chat',
+      'https://codex.example.test/v1',
+      'sk-codex',
+      '',
+      expect.objectContaining({ wireApi: 'chat.completions' })
+    )
+
+    await config.api.update({ id: 'codex-1' }, form)
+    expect(updateCodexChannel).toHaveBeenCalledWith(
+      'codex-1',
+      expect.objectContaining({ wireApi: 'chat.completions' })
+    )
+  })
+
+  it('maps and saves the Gemini API format', async () => {
+    const config = channelPanelFactories.gemini()
+    expect(config.mapChannelToForm({ apiFormat: 'vertex_ai_v1' }).apiFormat)
+      .toBe('vertex_ai_v1')
+
+    const form = {
+      ...config.getInitialForm(),
+      name: 'Gemini vertex',
+      baseUrl: 'https://gemini.example.test',
+      apiKey: 'AIza-test',
+      model: 'gemini-2.5-pro',
+      websiteUrl: '',
+      apiFormat: 'vertex_ai_v1'
+    }
+
+    await config.api.create(form)
+    expect(createGeminiChannel).toHaveBeenCalledWith(
+      'Gemini vertex',
+      'https://gemini.example.test',
+      'AIza-test',
+      'gemini-2.5-pro',
+      '',
+      expect.objectContaining({ apiFormat: 'vertex_ai_v1' })
+    )
+  })
+
+  it('maps legacy OMP response aliases onto the provider API selector', () => {
+    const config = channelPanelFactories.omp()
+
+    expect(config.mapChannelToForm({
+      providerApi: 'responses',
+      gatewaySourceType: 'codex'
+    }).providerApi).toBe('openai-codex-responses')
+    expect(config.mapChannelToForm({
+      providerApi: 'responses',
+      gatewaySourceType: 'openai_compatible'
+    }).providerApi).toBe('openai-responses')
+    expect(config.mapChannelToForm({ providerApi: 'responses' }).providerApi)
+      .toBe('openai-responses')
+    expect(config.mapChannelToForm({
+      wireApi: 'responses',
+      gatewaySourceType: 'codex'
+    }).providerApi).toBe('openai-codex-responses')
+    expect(config.mapChannelToForm({ wireApi: 'responses' }).providerApi)
+      .toBe('openai-responses')
+    expect(config.mapChannelToForm({
+      providerApi: 'anthropic-messages',
+      gatewaySourceType: 'claude'
+    }).providerApi).toBe('anthropic-messages')
+  })
+
+  it('derives the OMP gateway source from the provider API on save', async () => {
+    const config = channelPanelFactories.omp()
+    const cases = [
+      ['openai-codex-responses', 'codex'],
+      ['openai-responses', 'openai_compatible'],
+      ['anthropic-messages', 'claude'],
+      ['google-generative-ai', 'gemini'],
+      ['openai-completions', 'openai_compatible']
+    ]
+
+    for (const [providerApi, gatewaySourceType] of cases) {
+      await config.api.update({ id: 'omp-format' }, {
+        ...config.getInitialForm(),
+        name: 'OMP format',
+        providerKey: 'omp-format',
+        baseUrl: 'https://omp.example.test/v1',
+        apiKey: 'sk-omp',
+        providerApi,
+        gatewaySourceType: 'codex'
+      })
+      expect(updateOmpChannel.mock.calls.at(-1)[1]).toEqual(expect.objectContaining({
+        providerApi,
+        gatewaySourceType
+      }))
+    }
+  })
+
+  it('switches a legacy OMP Codex responses channel to standard responses on save', async () => {
+    const config = channelPanelFactories.omp()
+    const channel = {
+      id: 'legacy-omp-codex',
+      name: 'Legacy OMP Codex',
+      providerKey: 'legacy-omp-codex',
+      baseUrl: 'https://legacy-omp.example.test/v1',
+      apiKey: 'sk-legacy-omp',
+      providerApi: 'responses',
+      gatewaySourceType: 'codex'
+    }
+
+    const form = config.mapChannelToForm(channel)
+    expect(form.providerApi).toBe('openai-codex-responses')
+
+    form.providerApi = 'openai-responses'
+    await config.api.update(channel, form)
+
+    expect(updateOmpChannel).toHaveBeenCalledWith(
+      'legacy-omp-codex',
+      expect.objectContaining({
+        providerApi: 'openai-responses',
+        gatewaySourceType: 'openai_compatible'
+      })
+    )
   })
 
   it('exposes model metadata editors for DSH and OpenCode', () => {
@@ -325,7 +642,7 @@ describe('channel panel model catalogs', () => {
       response: { data: { error: { status: 'unsupported', operation: 'models' } } }
     })
     const form = {
-      gatewaySourceType: 'claude',
+      apiFormat: 'anthropic-messages',
       availableModels: [],
       modelsFetching: false,
       modelsFetchError: null,
@@ -515,40 +832,71 @@ describe('channel panel model catalogs', () => {
     ])
   })
 
-  it('uses presets to select OAuth and hides API-only fields', () => {
+  it('creates native OAuth channels from explicit auth fields', async () => {
+    const authRef = {
+      credentialId: 'credential-1',
+      providerId: 'native',
+      accountId: 'account-1',
+      identityKey: 'account-1',
+      accountEmail: 'user@example.com'
+    }
     const cases = [
-      ['claude', 'claude_oauth', 'claude'],
-      ['codex', 'codex_oauth', 'codex'],
-      ['gemini', 'gemini_oauth', 'gemini'],
-      ['opencode', 'opencode_oauth', 'openai-codex']
+      ['claude', 'claude', () => createClaudeChannel.mock.calls.at(-1)[4]],
+      ['codex', 'codex', () => createCodexChannel.mock.calls.at(-1)[5]],
+      ['gemini', 'gemini', () => createGeminiChannel.mock.calls.at(-1)[5]]
     ]
 
-    for (const [platform, presetId, oauthProviderId] of cases) {
+    for (const [platform, providerId, payloadOf] of cases) {
       const config = channelPanelFactories[platform]()
-      const fields = config.formSections.flatMap(section => section.fields)
-      const oauthField = fields.find(field => field.type === 'channel-auth')
-      const oauthPreset = config.getPresetById(presetId)
-      const form = config.onPresetChange(presetId, config.getInitialForm())
-
-      expect(fields.some(field => field.label === '认证方式')).toBe(false)
-      expect(oauthPreset).toEqual(expect.objectContaining({
-        id: presetId,
+      const form = {
+        ...config.getInitialForm(),
+        name: `${platform} OAuth`,
         authMode: 'oauth',
-        oauthProviderId
-      }))
-      expect(form).toEqual(expect.objectContaining({
-        presetId,
-        authMode: 'oauth',
-        baseUrl: '',
-        apiKey: '',
-        oauthProviderId
-      }))
-      expect(oauthField?.showWhen(form)).toBe(true)
+        authRef: { ...authRef, providerId },
+        authSource: 'synced-local',
+        authStatus: 'available',
+        oauthProviderId: providerId,
+        ...(platform === 'claude' ? { apiFormat: 'openai-responses' } : {}),
+        ...(platform === 'gemini' ? { apiFormat: 'vertex_ai_v1' } : {}),
+      }
 
-      for (const field of fields.filter(item => ['baseUrl', 'apiKey', 'providerKey', 'websiteUrl', 'speedTestModel'].includes(item.key))) {
-        expect(field.showWhen(form)).toBe(false)
+      await config.api.create(form)
+
+      expect(payloadOf(form)).toEqual(expect.objectContaining({
+        authMode: 'oauth',
+        authRef: expect.objectContaining({
+          credentialId: 'credential-1',
+          providerId,
+          accountId: 'account-1'
+        }),
+        oauthProviderId: providerId
+      }))
+      if (platform === 'claude') {
+        expect(payloadOf(form).gatewaySourceType).toBe('claude')
+      }
+      if (platform === 'gemini') {
+        expect(payloadOf(form).apiFormat).toBe('gemini_api')
+        await config.api.update({ id: 'gemini-oauth' }, form)
+        expect(updateGeminiChannel).toHaveBeenCalledWith('gemini-oauth', expect.objectContaining({
+          authMode: 'oauth', apiFormat: 'gemini_api'
+        }))
       }
     }
+  })
+
+  it('keeps OpenCode OAuth preset visibility and isolation unchanged', () => {
+    const config = channelPanelFactories.opencode()
+    const form = config.onPresetChange('opencode_oauth', config.getInitialForm())
+    const fields = config.formSections.flatMap(section => section.fields)
+    expect(form).toEqual(expect.objectContaining({
+      authMode: 'oauth', baseUrl: '', apiKey: '', oauthProviderId: 'openai-codex'
+    }))
+    expect(fields.find(field => field.type === 'channel-auth').showWhen(form)).toBe(true)
+    for (const field of fields.filter(item => ['baseUrl', 'apiKey', 'providerKey', 'websiteUrl', 'speedTestModel'].includes(item.key))) {
+      expect(field.showWhen(form)).toBe(false)
+    }
+    expect(config.getPresetById('omp_oauth')).toBeUndefined()
+    expect(config.getPresetById('omp_oauth_gateway')).toBeUndefined()
   })
 
   it('keeps OpenCode OAuth fields when creating a channel', async () => {
@@ -584,22 +932,6 @@ describe('channel panel model catalogs', () => {
         oauthProviderId: 'openai-codex'
       })
     )
-  })
-
-  it('keeps OMP and OpenCode OAuth presets isolated', () => {
-    const omp = channelPanelFactories.omp()
-    const opencode = channelPanelFactories.opencode()
-
-    expect(omp.getPresetById('opencode_oauth')).toBeUndefined()
-    expect(omp.getPresetById('omp_oauth')).toEqual(expect.objectContaining({
-      authMode: 'oauth'
-    }))
-    expect(opencode.getPresetById('omp_oauth')).toBeUndefined()
-    expect(opencode.getPresetById('omp_oauth_gateway')).toBeUndefined()
-    expect(opencode.getPresetById('opencode_oauth')).toEqual(expect.objectContaining({
-      authMode: 'oauth',
-      oauthProviderId: 'openai-codex'
-    }))
   })
 
   it('preserves imported OMP OAuth gateway credentials when editing a channel', async () => {
@@ -641,103 +973,53 @@ describe('channel panel model catalogs', () => {
     )
   })
 
-  it('keeps the OAuth gateway preset separate from the OMP native OAuth control', () => {
+
+  it('sends the selected OMP native OAuth credential without a gateway transport', async () => {
     const config = channelPanelFactories.omp()
-    const fields = config.formSections.flatMap(section => section.fields)
-    const byKey = key => fields.find(field => field.key === key)
-    const oauthField = fields.find(field => field.type === 'channel-auth')
-    const form = config.getInitialForm()
-    const gatewayForm = config.onPresetChange('omp_oauth_gateway', form)
-
-    expect(config.getPresetById('omp_oauth_gateway')).toEqual(expect.objectContaining({
-      id: 'omp_oauth_gateway',
-      authMode: 'oauth',
-      transport: 'pi-native'
-    }))
-    expect(config.presetCategories).toHaveProperty('oauth', 'OAuth')
-    expect(oauthField).toBeDefined()
-    expect(form.authMode).toBe('api_key')
-    expect(form.oauthGatewayMode).toBe(false)
-    expect(gatewayForm.authMode).toBe('oauth')
-    expect(gatewayForm.oauthGatewayMode).toBe(true)
-    expect(oauthField.showWhen(gatewayForm)).toBe(false)
-    expect(byKey('baseUrl').showWhen(gatewayForm)).toBe(true)
-    expect(byKey('apiKey').showWhen(gatewayForm)).toBe(true)
-  })
-
-  it('offers a local OMP OAuth preset and sends the selected local credential', async () => {
-    const config = channelPanelFactories.omp()
-    const fields = config.formSections.flatMap(section => section.fields)
-    const oauthField = fields.find(field => field.type === 'channel-auth')
-    const form = config.onPresetChange('omp_oauth', config.getInitialForm())
-
-    expect(config.getPresetById('omp_oauth')).toEqual(expect.objectContaining({
-      id: 'omp_oauth',
-      authMode: 'oauth',
-      oauthProviderId: ''
-    }))
-    expect(oauthField).toBeDefined()
-    expect(form).toEqual(expect.objectContaining({
-      presetId: 'omp_oauth',
-      authMode: 'oauth',
-      baseUrl: '',
-      apiKey: '',
-      oauthGatewayMode: false,
-      oauthProviderId: ''
-    }))
-    expect(oauthField.showWhen(form)).toBe(true)
-    expect(fields
-      .filter(field => ['providerKey', 'baseUrl', 'apiKey', 'websiteUrl', 'speedTestModel'].includes(field.key))
-      .every(field => field.showWhen(form) === false))
-      .toBe(true)
-
-    await config.api.create({
-      ...form,
+    const authRef = {
+      credentialId: 'credential-1',
+      providerId: 'anthropic',
+      accountId: 'account-1',
+      identityKey: 'account-1',
+      accountEmail: 'user@example.com'
+    }
+    const form = {
+      ...config.getInitialForm(),
       name: 'OMP Anthropic OAuth',
-      model: 'gpt-5.6-luna',
-      authRef: {
-        credentialId: 'credential-1',
-        providerId: 'anthropic',
-        accountId: 'account-1',
-        identityKey: 'account-1',
-        accountEmail: 'user@example.com'
-      },
+      authMode: 'oauth',
+      oauthGatewayMode: false,
+      oauthProviderId: 'anthropic',
+      authRef,
       authSource: 'synced-local',
       authStatus: 'available',
-      oauthProviderId: 'anthropic'
-    })
+      model: 'gpt-5.6-luna'
+    }
 
-    expect(createOmpChannel).toHaveBeenCalledWith(
-      'OMP Anthropic OAuth',
-      '',
-      '',
-      expect.objectContaining({
-        authMode: 'oauth',
-        authRef: expect.objectContaining({
-          credentialId: 'credential-1',
-          providerId: 'anthropic',
-          accountId: 'account-1'
-        }),
-        authSource: 'synced-local',
-        oauthProviderId: 'anthropic',
-        transport: '',
-        model: 'gpt-5.6-luna'
-      })
-    )
+    await config.api.create(form)
+
+    const payload = createOmpChannel.mock.calls.at(-1)[3]
+    expect(payload).toEqual(expect.objectContaining({
+      authMode: 'oauth',
+      authRef: expect.objectContaining({
+        credentialId: 'credential-1',
+        providerId: 'anthropic',
+        accountId: 'account-1'
+      }),
+      authSource: 'synced-local',
+      oauthProviderId: 'anthropic',
+      model: 'gpt-5.6-luna'
+    }))
+    expect(payload.transport).toBe('')
 
     const mapped = config.mapChannelToForm({
       ...form,
-      authRef: {
-        credentialId: 'credential-1',
-        providerId: 'anthropic',
-        accountId: 'account-1',
-        identityKey: 'account-1',
-        accountEmail: 'user@example.com'
-      },
+      authRef,
       authSource: 'synced-local',
       authStatus: 'available'
     })
     expect(mapped).toEqual(expect.objectContaining({
+      authMode: 'oauth',
+      oauthGatewayMode: false,
       authRef: expect.objectContaining({ credentialId: 'credential-1', accountId: 'account-1' }),
       authSource: 'synced-local',
       authStatus: 'available'

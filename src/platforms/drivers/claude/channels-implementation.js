@@ -99,7 +99,7 @@ function buildApiKeyHelperCommand(value) {
 
 function updateClaudeSettingsWithModelConfig(channel, managedChannels = []) {
   const settingsPath = getClaudeSettingsPath();
-  const { baseUrl, apiKey, modelConfig, presetId, proxyUrl } = channel;
+  const { baseUrl, apiKey, modelConfig, proxyUrl } = channel;
   const managedProxyUrls = new Set([
     ...managedChannels.map(item => item?.proxyUrl),
     ...service.loadChannels().channels.map(item => item?.proxyUrl)
@@ -117,14 +117,10 @@ function updateClaudeSettingsWithModelConfig(channel, managedChannels = []) {
       ANTHROPIC_DEFAULT_SONNET_MODEL: modelConfig?.sonnetModel,
       ANTHROPIC_DEFAULT_OPUS_MODEL: modelConfig?.opusModel
     };
-    if (presetId && presetId !== 'official' && modelConfig) {
-      Object.entries(modelKeys).forEach(([key, value]) => {
-        if (value) settings.env[key] = value;
-        else delete settings.env[key];
-      });
-    } else {
-      Object.keys(modelKeys).forEach(key => delete settings.env[key]);
-    }
+    Object.entries(modelKeys).forEach(([key, value]) => {
+      if (value) settings.env[key] = value;
+      else delete settings.env[key];
+    });
 
     if (proxyUrl) {
       settings.env.HTTPS_PROXY = proxyUrl;
@@ -267,15 +263,13 @@ class ClaudeChannelService extends BaseChannelService {
 
   _applyDefaults(channel) {
     const normalized = super._applyDefaults(channel);
-    normalized.presetId = normalized.presetId || 'official';
     normalized.modelConfig = normalized.modelConfig || {};
     normalized.modelRedirects = Array.isArray(normalized.modelRedirects) ? normalized.modelRedirects : [];
     normalized.proxyUrl = normalized.proxyUrl || '';
     normalized.speedTestModel = normalized.speedTestModel || null;
-    normalized.targetApi = normalizeClaudeTargetApi(normalized.targetApi);
-    if (isOpenAiCompatibleGateway(normalized) && !isOfficialOpenAiBaseUrl(normalized.baseUrl)) {
-      normalized.targetApi = 'chat.completions';
-    }
+    normalized.targetApi = !normalized.targetApi && isOpenAiCompatibleGateway(normalized) && !isOfficialOpenAiBaseUrl(normalized.baseUrl)
+      ? 'chat.completions'
+      : normalizeClaudeTargetApi(normalized.targetApi);
     return normalized;
   }
 

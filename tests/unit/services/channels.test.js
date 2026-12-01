@@ -107,7 +107,6 @@ describe('channels service Claude settings integration', () => {
     channelsService.updateClaudeSettingsWithModelConfig({
       baseUrl: 'https://claude.example.com',
       apiKey: 'managed-key',
-      presetId: 'third-party',
       modelConfig: {
         model: 'claude-3-7-sonnet',
         haikuModel: 'haiku-custom',
@@ -358,7 +357,7 @@ describe('channels service Claude settings integration', () => {
     expect(fs.existsSync(settingsPath)).toBe(false);
   });
 
-  test('defaults non-official OpenAI-compatible gateways to chat completions for fuller usage data', () => {
+  test('preserves an explicitly selected Responses API for third-party OpenAI-compatible gateways', () => {
     const channel = channelsService.createChannel(
       'GLM Gateway',
       'https://router.example.com/v1',
@@ -370,8 +369,8 @@ describe('channels service Claude settings integration', () => {
       }
     );
 
-    expect(channel.targetApi).toBe('chat.completions');
-    expect(channelsService.getAllChannels()[0].targetApi).toBe('chat.completions');
+    expect(channel.targetApi).toBe('responses');
+    expect(channelsService.getAllChannels()[0].targetApi).toBe('responses');
   });
 
   test('rejects apply-to-settings for OpenAI-compatible gateway channels', () => {

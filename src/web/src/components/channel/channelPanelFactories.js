@@ -12,11 +12,7 @@ import {
   fetchChannelModels,
   fetchChannelCatalogMetadata
 } from '../../api/channels'
-import { claudePresets, presetCategories, getPresetById } from '../../config/claudePresets'
-import { codexPresets, codexPresetCategories, getCodexPresetById } from '../../config/codexPresets'
-import { geminiPresets, geminiPresetCategories, getGeminiPresetById } from '../../config/geminiPresets'
 import { opencodePresets, opencodePresetCategories, getOpenCodePresetById } from '../../config/opencodePresets'
-import { ompPresets, ompPresetCategories, getOmpPresetById } from '../../config/ompPresets'
 import {
   getCodexChannels,
   createCodexChannel,
@@ -418,6 +414,38 @@ function showApiCredentialField(form) {
   return !isOAuthForm(form)
 }
 
+function buildAuthModeField() {
+  return {
+    key: 'authMode',
+    label: '认证方式',
+    type: 'select',
+    disabledOnEdit: true,
+    options: [
+      { label: 'API Key', value: 'api_key' },
+      { label: '本地 OAuth', value: 'oauth' }
+    ]
+  }
+}
+
+function getOmpGatewaySourceType(api) {
+  if (api === 'openai-codex-responses') return 'codex'
+  if (api === 'anthropic-messages') return 'claude'
+  if (['google-generative-ai', 'google-gemini-cli', 'google-vertex'].includes(api)) return 'gemini'
+  return 'openai_compatible'
+}
+
+function resolveOmpProviderApi(channel) {
+  const api = channel.providerApi || channel.api || channel.providerConfig?.api || channel.wireApi
+  const generic = !api || ['openai', 'chat', 'chat.completions', 'openai-completions'].includes(api)
+  if (channel.gatewaySourceType === 'codex' && (generic || ['responses', 'openai-responses'].includes(api))) {
+    return 'openai-codex-responses'
+  }
+  if (generic && channel.gatewaySourceType === 'claude') return 'anthropic-messages'
+  if (generic && channel.gatewaySourceType === 'gemini') return 'google-generative-ai'
+  if (api === 'responses') return 'openai-responses'
+  return generic ? 'openai-completions' : api
+}
+
 function buildOAuthAuthField() {
   return {
     key: 'authMode',
@@ -431,12 +459,6 @@ function isOmpOAuthGatewayForm(form = {}) {
   return isOAuthForm(form) && form.oauthGatewayMode === true
 }
 
-function buildOmpOAuthAuthField() {
-  return {
-    ...buildOAuthAuthField(),
-    showWhen: (form) => isOAuthForm(form) && !isOmpOAuthGatewayForm(form)
-  }
-}
 
 function showOmpAuthField(form = {}) {
   return !isOAuthForm(form) || isOmpOAuthGatewayForm(form)
@@ -568,8 +590,8 @@ function getOfflineModelOptions(toolType, form = {}) {
   return getToolModelOptions(toolType);
 }
 
-function resolveClaudeModelToolType(gatewaySourceType) {
-  return String(gatewaySourceType || '').trim().toLowerCase() === 'openai_compatible'
+function resolveClaudeModelToolType(apiFormat) {
+  return ['openai-responses', 'openai-completions'].includes(apiFormat)
     ? 'codex'
     : 'claude'
 }
@@ -843,26 +865,24 @@ const channelPanelFactories = {
     modalWidth: 520,
     formLabelWidth: 95,
     showApplyButton: true,
-    presets: claudePresets,
-    presetCategories,
-    getPresetById,
     formSections: [
-      {
-        title: '供应商预设',
-        fields: [
-          {
-            key: 'presetId',
-            label: '选择预设',
-            type: 'preset',
-            placeholder: '选择供应商预设'
-          }
-        ]
-      },
       {
         title: '基本信息',
         fields: [
           buildOAuthAuthField(),
           { key: 'name', label: '渠道名称', type: 'text', required: true, placeholder: '输入渠道名称' },
+          buildAuthModeField(),
+          {
+            key: 'apiFormat',
+            label: 'API 格式',
+            type: 'select',
+            showWhen: showApiCredentialField,
+            options: [
+              { label: 'Anthropic Messages', value: 'anthropic-messages' },
+              { label: 'OpenAI Responses', value: 'openai-responses' },
+              { label: 'OpenAI Chat Completions', value: 'openai-completions' }
+            ]
+          },
           {
             key: 'baseUrl',
             showWhen: showApiCredentialField,
@@ -906,7 +926,7 @@ const channelPanelFactories = {
         title: '模型重定向',
         description: '仅在代理开启时生效，将请求的模型重定向到指定模型',
         collapsible: true,
-        showWhen: (form) => form.presetId === 'official' || form.gatewaySourceType === 'openai_compatible',
+        showWhen: showApiCredentialField,
         fields: [
           {
             key: 'modelRedirects',
@@ -916,26 +936,10 @@ const channelPanelFactories = {
         ]
       },
       {
-        title: 'OpenAI 网关',
-        description: 'OpenAI 格式渠道需要通过 Claude 代理使用；优先选择 Responses API，不兼容时再切到 Chat Completions',
-        showWhen: (form) => form.gatewaySourceType === 'openai_compatible',
-        fields: [
-          {
-            key: 'targetApi',
-            label: '上游接口',
-            type: 'radio-group',
-            options: [
-              { label: 'Responses API', value: 'responses' },
-              { label: 'Chat Completions', value: 'chat.completions' }
-            ]
-          }
-        ]
-      },
-      {
         title: '模型配置',
         description: '代理关闭时：模型映射（写入 settings.json）；代理开启时：模型重定向（如 opus → sonnet 节省 token）',
         collapsible: true,
-        showWhen: (form) => !isOAuthForm(form) && form.presetId && form.presetId !== 'official',
+        showWhen: showApiCredentialField,
         fields: [
           {
             key: 'modelConfig.model',
@@ -982,13 +986,14 @@ const channelPanelFactories = {
       }
     ],
     getInitialForm: () => ({
-      presetId: 'official',
-      name: 'Claude 官方',
-      baseUrl: 'https://api.anthropic.com',
+      name: '',
+      baseUrl: '',
+      authMode: 'api_key',
+      apiFormat: 'anthropic-messages',
       apiKey: '',
       balanceToken: '',
       balanceUserId: null,
-      websiteUrl: 'https://www.anthropic.com',
+      websiteUrl: '',
       speedTestModel: '',
       modelConfig: {
         model: '',
@@ -998,8 +1003,6 @@ const channelPanelFactories = {
       },
       modelRedirects: [],
       proxyUrl: '',
-      gatewaySourceType: 'claude',
-      targetApi: 'responses',
       maxConcurrency: null,
       weight: 1,
       enabled: true,
@@ -1008,10 +1011,13 @@ const channelPanelFactories = {
       modelsFetchError: null
     }),
     mapChannelToForm: (channel) => ({
-      presetId: channel.presetId || 'official',
       name: channel.name || '',
       baseUrl: channel.baseUrl || '',
       apiKey: channel.apiKey || '',
+      authMode: channel.authMode || 'api_key',
+      apiFormat: channel.gatewaySourceType === 'openai_compatible'
+        ? (channel.targetApi === 'chat.completions' ? 'openai-completions' : 'openai-responses')
+        : 'anthropic-messages',
       balanceToken: channel.balanceToken || '',
       balanceUserId: channel.balanceUserId ?? null,
       websiteUrl: channel.websiteUrl || '',
@@ -1024,8 +1030,6 @@ const channelPanelFactories = {
       },
       modelRedirects: channel.modelRedirects || [],
       proxyUrl: channel.proxyUrl || '',
-      gatewaySourceType: channel.gatewaySourceType || 'claude',
-      targetApi: channel.targetApi || 'responses',
       maxConcurrency: channel.maxConcurrency ?? null,
       weight: channel.weight || 1,
       enabled: channel.enabled !== false,
@@ -1033,31 +1037,9 @@ const channelPanelFactories = {
       modelsFetching: false,
       modelsFetchError: null
     }),
-    onPresetChange: (presetId, form) => {
-      const preset = getPresetById(presetId)
-      if (!preset) return form
-
-      const newForm = { ...form, presetId }
-      newForm.name = preset.name
-      newForm.baseUrl = preset.baseUrl
-      newForm.websiteUrl = preset.websiteUrl || ''
-      newForm.gatewaySourceType = preset.gatewaySourceType || newForm.gatewaySourceType || 'claude'
-      newForm.targetApi = preset.targetApi || newForm.targetApi || 'responses'
-
-      if (preset.env) {
-        newForm.modelConfig = {
-          model: preset.env.ANTHROPIC_MODEL || '',
-          haikuModel: preset.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || '',
-          sonnetModel: preset.env.ANTHROPIC_DEFAULT_SONNET_MODEL || '',
-          opusModel: preset.env.ANTHROPIC_DEFAULT_OPUS_MODEL || ''
-        }
-      }
-
-      return applyPresetAuth(newForm, preset)
-    },
     fetchModelsForChannel: async (channelId, form) => {
       await loadDefaultModels()
-      const toolType = resolveClaudeModelToolType(form.gatewaySourceType)
+      const toolType = resolveClaudeModelToolType(form.apiFormat)
       const defaultOptions = getToolModelOptions(toolType)
       form.modelsFetching = true
       form.modelsFetchError = null
@@ -1068,7 +1050,7 @@ const channelPanelFactories = {
         return
       }
       try {
-        const result = await fetchChannelModels(channelId, form.gatewaySourceType || null)
+        const result = await fetchChannelModels(channelId, form.apiFormat === 'anthropic-messages' ? 'claude' : 'openai_compatible')
         if (result.models && result.models.length > 0) {
           form.availableModels = mergeModelOptions(
             buildModelOptions(result.models),
@@ -1118,13 +1100,12 @@ const channelPanelFactories = {
             maxConcurrency: normalizeConcurrency(form.maxConcurrency),
             weight: normalizeWeight(form.weight),
             enabled: form.enabled,
-            presetId: form.presetId,
             modelConfig: form.modelConfig,
             modelRedirects: form.modelRedirects || [],
             proxyUrl: form.proxyUrl || '',
             speedTestModel: form.speedTestModel || null,
-            gatewaySourceType: form.gatewaySourceType || 'claude',
-            targetApi: form.targetApi || 'responses',
+            gatewaySourceType: isOAuthForm(form) || form.apiFormat === 'anthropic-messages' ? 'claude' : 'openai_compatible',
+            targetApi: form.apiFormat === 'openai-completions' ? 'chat.completions' : 'responses',
             ...buildAuthRequestFields(authPayload),
             balanceToken: authPayload.balanceToken,
             balanceUserId: authPayload.balanceUserId
@@ -1141,13 +1122,12 @@ const channelPanelFactories = {
           maxConcurrency: normalizeConcurrency(form.maxConcurrency),
           weight: normalizeWeight(form.weight),
           enabled: form.enabled,
-          presetId: form.presetId,
           modelConfig: form.modelConfig,
           modelRedirects: form.modelRedirects || [],
           proxyUrl: form.proxyUrl || '',
           speedTestModel: form.speedTestModel || null,
-          gatewaySourceType: form.gatewaySourceType || 'claude',
-          targetApi: form.targetApi || 'responses',
+          gatewaySourceType: isOAuthForm(form) || form.apiFormat === 'anthropic-messages' ? 'claude' : 'openai_compatible',
+          targetApi: form.apiFormat === 'openai-completions' ? 'chat.completions' : 'responses',
           ...buildAuthRequestFields(authPayload),
           balanceToken: authPayload.balanceToken,
           balanceUserId: authPayload.balanceUserId
@@ -1201,26 +1181,20 @@ const channelPanelFactories = {
     modalWidth: 600,
     formLabelWidth: 90,
     showApplyButton: true,
-    presets: codexPresets,
-    presetCategories: codexPresetCategories,
-    getPresetById: getCodexPresetById,
     formSections: [
-      {
-        title: '供应商预设',
-        fields: [
-          {
-            key: 'presetId',
-            label: '选择预设',
-            type: 'preset',
-            placeholder: '选择供应商预设'
-          }
-        ]
-      },
       {
         title: '基本信息',
         fields: [
           buildOAuthAuthField(),
           { key: 'name', label: '渠道名称', type: 'text', required: true, placeholder: '显示名称' },
+          buildAuthModeField(),
+          {
+            key: 'wireApi',
+            label: 'API 格式',
+            type: 'select',
+            showWhen: showApiCredentialField,
+            options: [{ label: 'OpenAI Responses', value: 'responses' }]
+          },
           {
             key: 'providerKey',
             showWhen: showApiCredentialField,
@@ -1288,14 +1262,15 @@ const channelPanelFactories = {
       }
     ],
     getInitialForm: () => ({
-      presetId: 'openai',
-      name: 'OpenAI',
-      providerKey: 'openai-official',
-      baseUrl: 'https://api.openai.com/v1',
+      name: '',
+      providerKey: '',
+      baseUrl: '',
+      authMode: 'api_key',
+      wireApi: 'responses',
       apiKey: '',
       balanceToken: '',
       balanceUserId: null,
-      websiteUrl: 'https://platform.openai.com',
+      websiteUrl: '',
       gatewaySourceType: 'codex',
       speedTestModel: '',
       modelRedirects: [],
@@ -1308,11 +1283,12 @@ const channelPanelFactories = {
       modelsFetchErrorHint: null
     }),
     mapChannelToForm: (channel) => ({
-      presetId: channel.presetId || 'custom',
       name: channel.name || '',
       providerKey: channel.providerKey || '',
       baseUrl: channel.baseUrl || '',
       apiKey: channel.apiKey || '',
+      authMode: channel.authMode || 'api_key',
+      wireApi: channel.wireApi || 'responses',
       balanceToken: channel.balanceToken || '',
       balanceUserId: channel.balanceUserId ?? null,
       websiteUrl: channel.websiteUrl || '',
@@ -1327,18 +1303,6 @@ const channelPanelFactories = {
       modelsFetchError: null,
       modelsFetchErrorHint: null
     }),
-    onPresetChange: (presetId, form) => {
-      const preset = getCodexPresetById(presetId)
-      if (!preset) return form
-
-      const newForm = { ...form, presetId }
-      newForm.name = preset.name
-      newForm.websiteUrl = preset.websiteUrl || ''
-      newForm.providerKey = preset.providerKey || ''
-      newForm.baseUrl = preset.baseUrl
-      newForm.gatewaySourceType = preset.gatewaySourceType || newForm.gatewaySourceType || 'codex'
-      return applyPresetAuth(newForm, preset)
-    },
     fetchModelsForChannel: async (channelId, form) => {
       await loadDefaultModels()
       form.modelsFetching = true
@@ -1397,8 +1361,8 @@ const channelPanelFactories = {
             enabled: form.enabled,
             modelRedirects: form.modelRedirects || [],
             speedTestModel: form.speedTestModel || null,
-            presetId: form.presetId || null,
             gatewaySourceType: form.gatewaySourceType || 'codex',
+            wireApi: form.wireApi || 'responses',
             ...buildAuthRequestFields(authPayload),
             balanceToken: authPayload.balanceToken,
             balanceUserId: authPayload.balanceUserId
@@ -1417,8 +1381,8 @@ const channelPanelFactories = {
           enabled: form.enabled,
           modelRedirects: form.modelRedirects || [],
           speedTestModel: form.speedTestModel || null,
-          presetId: form.presetId || null,
           gatewaySourceType: form.gatewaySourceType || 'codex',
+          wireApi: form.wireApi || 'responses',
           ...buildAuthRequestFields(authPayload),
           balanceToken: authPayload.balanceToken,
           balanceUserId: authPayload.balanceUserId
@@ -1471,26 +1435,23 @@ const channelPanelFactories = {
     modalWidth: 520,
     formLabelWidth: 90,
     showApplyButton: false,
-    presets: geminiPresets,
-    presetCategories: geminiPresetCategories,
-    getPresetById: getGeminiPresetById,
     formSections: [
-      {
-        title: '供应商预设',
-        fields: [
-          {
-            key: 'presetId',
-            label: '选择预设',
-            type: 'preset',
-            placeholder: '选择供应商预设'
-          }
-        ]
-      },
       {
         title: '基本信息',
         fields: [
           buildOAuthAuthField(),
           { key: 'name', label: '渠道名称', type: 'text', required: true, placeholder: '显示名称' },
+          buildAuthModeField(),
+          {
+            key: 'apiFormat',
+            label: 'API 格式',
+            type: 'select',
+            showWhen: showApiCredentialField,
+            options: [
+              { label: 'Gemini API', value: 'gemini_api' },
+              { label: 'Vertex AI v1', value: 'vertex_ai_v1' }
+            ]
+          },
           { key: 'model', label: 'Model', type: 'text', required: true, placeholder: '例如 gemini-2.5-pro' },
           {
             key: 'baseUrl',
@@ -1549,15 +1510,15 @@ const channelPanelFactories = {
       }
     ],
     getInitialForm: () => ({
-      presetId: 'google',
-      name: 'Google AI',
+      name: '',
+      authMode: 'api_key',
       model: 'gemini-2.5-pro',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      baseUrl: '',
       apiKey: '',
       apiFormat: 'gemini_api',
       balanceToken: '',
       balanceUserId: null,
-      websiteUrl: 'https://ai.google.dev',
+      websiteUrl: '',
       gatewaySourceType: 'gemini',
       speedTestModel: '',
       modelRedirects: [],
@@ -1570,11 +1531,11 @@ const channelPanelFactories = {
       modelsFetchErrorHint: null
     }),
     mapChannelToForm: (channel) => ({
-      presetId: channel.presetId || 'custom',
       name: channel.name || '',
       model: channel.model || '',
       baseUrl: channel.baseUrl || '',
       apiKey: channel.apiKey || '',
+      authMode: channel.authMode || 'api_key',
       apiFormat: channel.apiFormat || 'gemini_api',
       balanceToken: channel.balanceToken || '',
       balanceUserId: channel.balanceUserId ?? null,
@@ -1590,19 +1551,6 @@ const channelPanelFactories = {
       modelsFetchError: null,
       modelsFetchErrorHint: null
     }),
-    onPresetChange: (presetId, form) => {
-      const preset = getGeminiPresetById(presetId)
-      if (!preset) return form
-
-      const newForm = { ...form, presetId }
-      newForm.name = preset.name
-      if (preset.model) newForm.model = preset.model
-      newForm.websiteUrl = preset.websiteUrl || ''
-      newForm.baseUrl = preset.baseUrl
-      newForm.apiFormat = preset.apiFormat || 'gemini_api'
-      newForm.gatewaySourceType = preset.gatewaySourceType || newForm.gatewaySourceType || 'gemini'
-      return applyPresetAuth(newForm, preset)
-    },
     fetchModelsForChannel: async (channelId, form) => {
       await loadDefaultModels()
       form.modelsFetching = true
@@ -1661,8 +1609,7 @@ const channelPanelFactories = {
             enabled: form.enabled,
             modelRedirects: form.modelRedirects || [],
             speedTestModel: form.speedTestModel || null,
-            presetId: form.presetId || null,
-            apiFormat: form.apiFormat || 'gemini_api',
+            apiFormat: isOAuthForm(form) ? 'gemini_api' : (form.apiFormat || 'gemini_api'),
             gatewaySourceType: form.gatewaySourceType || 'gemini',
             ...buildAuthRequestFields(authPayload),
             balanceToken: authPayload.balanceToken,
@@ -1683,8 +1630,7 @@ const channelPanelFactories = {
           enabled: form.enabled,
           modelRedirects: form.modelRedirects || [],
           speedTestModel: form.speedTestModel || null,
-          presetId: form.presetId || null,
-          apiFormat: form.apiFormat || 'gemini_api',
+          apiFormat: isOAuthForm(form) ? 'gemini_api' : (form.apiFormat || 'gemini_api'),
           gatewaySourceType: form.gatewaySourceType || 'gemini',
           ...buildAuthRequestFields(authPayload),
           balanceToken: authPayload.balanceToken,
@@ -2084,26 +2030,37 @@ const channelPanelFactories = {
     modalWidth: 600,
     formLabelWidth: 95,
     showApplyButton: false,
-    presets: ompPresets,
-    presetCategories: ompPresetCategories,
-    getPresetById: getOmpPresetById,
     formSections: [
-      {
-        title: '供应商预设',
-        fields: [
-          {
-            key: 'presetId',
-            label: '选择预设',
-            type: 'preset',
-            placeholder: '选择供应商预设'
-          }
-        ]
-      },
       {
         title: '基本信息',
         fields: [
-          buildOmpOAuthAuthField(),
+          buildOAuthAuthField(),
           { key: 'name', label: '渠道名称', type: 'text', required: true, placeholder: '显示名称' },
+          buildAuthModeField(),
+          {
+            key: 'oauthGatewayMode',
+            label: 'Auth Gateway',
+            type: 'switch',
+            showWhen: isOAuthForm,
+            checkedText: '启用',
+            uncheckedText: '停用'
+          },
+          {
+            key: 'providerApi',
+            label: 'API 格式',
+            type: 'select',
+            showWhen: showOmpAuthField,
+            options: [
+              { label: 'OpenAI Chat Completions', value: 'openai-completions' },
+              { label: 'OpenAI Responses', value: 'openai-responses' },
+              { label: 'Codex Responses', value: 'openai-codex-responses' },
+              { label: 'Azure OpenAI Responses', value: 'azure-openai-responses' },
+              { label: 'Anthropic Messages', value: 'anthropic-messages' },
+              { label: 'Gemini API', value: 'google-generative-ai' },
+              { label: 'Gemini CLI', value: 'google-gemini-cli' },
+              { label: 'Google Vertex', value: 'google-vertex' }
+            ]
+          },
           {
             key: 'providerKey',
             showWhen: showOmpAuthField,
@@ -2206,10 +2163,9 @@ const channelPanelFactories = {
       }
     ],
     getInitialForm: () => ({
-      presetId: 'openrouter',
-      name: 'OpenRouter',
-      providerKey: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
+      name: '',
+      providerKey: '',
+      baseUrl: '',
       wireApi: 'openai',
       providerApi: 'openai-completions',
       apiKey: '',
@@ -2222,7 +2178,7 @@ const channelPanelFactories = {
       routingGroup: '',
       balanceToken: '',
       balanceUserId: null,
-      websiteUrl: 'https://openrouter.ai',
+      websiteUrl: '',
       model: '',
       gatewaySourceType: 'openai_compatible',
       speedTestModel: '',
@@ -2243,12 +2199,11 @@ const channelPanelFactories = {
       modelsFetchMeta: null
     }),
     mapChannelToForm: (channel) => ({
-      presetId: channel.presetId || 'custom',
       name: channel.name || '',
       providerKey: channel.providerKey || channel.provider || channel.name || '',
       baseUrl: channel.baseUrl || '',
       wireApi: channel.wireApi || 'openai',
-      providerApi: channel.providerApi || channel.api || 'openai-completions',
+      providerApi: resolveOmpProviderApi(channel),
       apiKey: channel.apiKey || '',
       authMode: channel.authMode || 'api_key',
       authRef: channel.authRef
@@ -2283,34 +2238,6 @@ const channelPanelFactories = {
       modelsFetchErrorHint: null,
       modelsFetchMeta: null
     }),
-    onPresetChange: (presetId, form) => {
-      const preset = getOmpPresetById(presetId)
-      if (!preset) return form
-      const newForm = { ...form, presetId }
-      newForm.name = preset.name
-      newForm.providerKey = preset.providerKey || (preset.id || preset.name || 'provider')
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '')
-      newForm.baseUrl = preset.baseUrl
-      newForm.wireApi = preset.wireApi || 'openai'
-      newForm.gatewaySourceType = preset.gatewaySourceType || newForm.gatewaySourceType || 'openai_compatible'
-      newForm.transport = preset.transport || ''
-      newForm.websiteUrl = preset.websiteUrl || ''
-      newForm.oauthGatewayMode = preset.id === 'omp_oauth_gateway'
-      if (preset.authMode === 'oauth') {
-        return {
-          ...newForm,
-          authMode: 'oauth',
-          apiKey: '',
-          authRef: undefined,
-          authSource: undefined,
-          authStatus: undefined,
-          oauthProviderId: preset.oauthProviderId || ''
-        }
-      }
-      return applyPresetAuth(newForm, preset)
-    },
     fetchModelsForChannel: async (channelId, form, { forceRefresh = false } = {}) => {
       await loadDefaultModels()
       form.modelsFetching = true
@@ -2318,7 +2245,7 @@ const channelPanelFactories = {
       form.modelsFetchErrorHint = null
       const offlineOptions = getOfflineModelOptions('omp', form)
       if (!channelId) {
-        if (!form.baseUrl) {
+        if (!form.baseUrl || (isOAuthForm(form) && !isOmpOAuthGatewayForm(form))) {
           form.availableModels = offlineOptions
           form.modelsFetchMeta = { offline: true, source: 'Models.dev' }
           form.modelsFetching = false
@@ -2328,10 +2255,10 @@ const channelPanelFactories = {
           const result = await probeOmpChannelModels({
             baseUrl: form.baseUrl,
             apiKey: form.apiKey || '',
-            gatewaySourceType: form.gatewaySourceType || 'openai_compatible',
+            gatewaySourceType: getOmpGatewaySourceType(form.providerApi),
             authMode: form.authMode || 'api_key',
             oauthProviderId: form.oauthProviderId || '',
-            transport: form.transport || (isOAuthForm(form) ? 'pi-native' : ''),
+            transport: isOmpOAuthGatewayForm(form) ? 'pi-native' : '',
             model: form.model || null,
             speedTestModel: form.speedTestModel || null,
             allowedModels: Array.isArray(form.allowedModels) ? form.allowedModels : [],
@@ -2443,10 +2370,9 @@ const channelPanelFactories = {
           weight: normalizeWeight(form.weight),
           enabled: form.enabled,
           model: form.model || null,
-          gatewaySourceType: form.gatewaySourceType || 'openai_compatible',
+          gatewaySourceType: getOmpGatewaySourceType(form.providerApi),
           modelRedirects: form.modelRedirects || [],
           speedTestModel: form.speedTestModel || null,
-          presetId: form.presetId || null,
           websiteUrl: form.websiteUrl || '',
           allowedModels: form.allowedModels || [],
           balanceToken: authPayload.balanceToken,
@@ -2472,13 +2398,12 @@ const channelPanelFactories = {
           routingGroup: form.routingGroup || '',
           websiteUrl: form.websiteUrl,
           model: form.model || null,
-          gatewaySourceType: form.gatewaySourceType || 'openai_compatible',
+          gatewaySourceType: getOmpGatewaySourceType(form.providerApi),
           maxConcurrency: normalizeConcurrency(form.maxConcurrency),
           weight: normalizeWeight(form.weight),
           enabled: form.enabled,
           modelRedirects: form.modelRedirects || [],
           speedTestModel: form.speedTestModel || null,
-          presetId: form.presetId || null,
           allowedModels: form.allowedModels || [],
           balanceToken: authPayload.balanceToken,
           balanceUserId: authPayload.balanceUserId,
