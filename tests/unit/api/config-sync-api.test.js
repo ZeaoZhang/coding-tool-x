@@ -22,7 +22,8 @@ function request(app) {
 function call(app, method, url, body) {
   return new Promise((resolve, reject) => {
     const server = http.createServer(app);
-    server.listen(0, () => {
+    // Match the client address family; wildcard IPv6 ports can overlap IPv4 services.
+    server.listen(0, '127.0.0.1', () => {
       const rawBody = body ? JSON.stringify(body) : null;
       const req = http.request({
         hostname: '127.0.0.1',
