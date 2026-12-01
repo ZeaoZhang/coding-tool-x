@@ -211,6 +211,8 @@
     "qwen3.5-35b-a3b": "alibaba/qwen3.5-35b-a3b",
     "qwen3.5-397b-a17b": "alibaba/qwen3.5-397b-a17b",
     "qwen3.5-flash": "alibaba/qwen3.5-flash",
+    "qwen3.5-omni-flash": "alibaba/qwen3.5-omni-flash",
+    "qwen3.5-omni-plus": "alibaba/qwen3.5-omni-plus",
     "qwen3.5-plus": "alibaba/qwen3.5-plus",
     "qwen3.6-27b": "alibaba/qwen3.6-27b",
     "qwen3.6-35b-a3b": "alibaba/qwen3.6-35b-a3b",
@@ -233,7 +235,7 @@
       ],
       "limit": {
         "context": 1000000,
-        "output": 384000
+        "output": 393216
       },
       "name": "DeepSeek V4 Flash 0731",
       "pricing": {
@@ -1123,6 +1125,54 @@
       "provider": "alibaba",
       "reasoning": true,
       "sourceId": "alibaba/qwen3.5-flash",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "alibaba/qwen3.5-omni-flash": {
+      "id": "alibaba/qwen3.5-omni-flash",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 262144,
+        "output": 65536
+      },
+      "name": "Qwen3.5 Omni Flash",
+      "pricing": {
+        "input": 0.4,
+        "output": 2.2
+      },
+      "provider": "alibaba",
+      "reasoning": false,
+      "sourceId": "alibaba/qwen3.5-omni-flash",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "alibaba/qwen3.5-omni-plus": {
+      "id": "alibaba/qwen3.5-omni-plus",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 262144,
+        "output": 65536
+      },
+      "name": "Qwen3.5 Omni Plus",
+      "pricing": {
+        "input": 1.4,
+        "output": 8.3
+      },
+      "provider": "alibaba",
+      "reasoning": false,
+      "sourceId": "alibaba/qwen3.5-omni-plus",
       "supportsTools": true,
       "toolTypes": [
         "opencode",
