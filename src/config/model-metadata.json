@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-01",
+  "lastUpdated": "2026-12-03",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -141,6 +141,7 @@
     "glm-5.3-flash": "zai/glm-5.3-flash",
     "glm-5.3-flashx": "zai/glm-5.3-flashx",
     "glm-5.3-flashx-legal": "zai/glm-5.3-flashx-legal",
+    "glm-5.4": "zai/glm-5.4",
     "glm-5v-turbo": "zai/glm-5v-turbo",
     "grok-4.20-0309-non-reasoning": "xai/grok-4.20-0309-non-reasoning",
     "grok-4.20-0309-reasoning": "xai/grok-4.20-0309-reasoning",
@@ -4817,7 +4818,7 @@
         "text"
       ],
       "limit": {
-        "context": 204800,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-4.6",
@@ -4843,7 +4844,7 @@
         "image"
       ],
       "limit": {
-        "context": 128000,
+        "context": 131072,
         "output": 32768
       },
       "name": "GLM-4.6V",
@@ -4869,7 +4870,7 @@
         "image"
       ],
       "limit": {
-        "context": 128000,
+        "context": 131072,
         "output": 32768
       },
       "name": "GLM-4.6V-Flash",
@@ -4894,7 +4895,7 @@
         "text"
       ],
       "limit": {
-        "context": 204800,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-4.7",
@@ -4919,7 +4920,7 @@
         "text"
       ],
       "limit": {
-        "context": 200000,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-4.7-Flash",
@@ -4944,7 +4945,7 @@
         "text"
       ],
       "limit": {
-        "context": 200000,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-4.7-FlashX",
@@ -4969,7 +4970,7 @@
         "text"
       ],
       "limit": {
-        "context": 204800,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-5",
@@ -4994,7 +4995,7 @@
         "text"
       ],
       "limit": {
-        "context": 200000,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-5-Turbo",
@@ -5019,7 +5020,7 @@
         "text"
       ],
       "limit": {
-        "context": 200000,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-5.1",
@@ -5166,6 +5167,32 @@
         "omp"
       ]
     },
+    "zai/glm-5.4": {
+      "id": "zai/glm-5.4",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 131072
+      },
+      "name": "GLM-5.4",
+      "pricing": {
+        "cacheCreation": 0,
+        "cacheRead": 0.26,
+        "input": 1.4,
+        "output": 4.4
+      },
+      "provider": "zai",
+      "reasoning": true,
+      "sourceId": "zai/glm-5.4",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
     "zai/glm-5v-turbo": {
       "id": "zai/glm-5v-turbo",
       "input": [
@@ -5173,7 +5200,7 @@
         "image"
       ],
       "limit": {
-        "context": 200000,
+        "context": 202752,
         "output": 131072
       },
       "name": "GLM-5V-Turbo",
