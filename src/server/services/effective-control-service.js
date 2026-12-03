@@ -265,6 +265,12 @@ class EffectiveControlService {
     return entry ? clone(entry) : null;
   }
 
+  listSkills({ scope = 'user', projectPath = null } = {}) {
+    const scopeOptions = normalizeScope(scope, projectPath);
+    const manifest = this._readScope(scopeOptions);
+    return Object.values(manifest.skills || {}).filter(Boolean).map(clone);
+  }
+
   _updateSkill(controlKey, scopeOptions, updater) {
     const manifest = this._readScope(scopeOptions);
     const skills = ensureMap(manifest, 'skills');
@@ -308,6 +314,13 @@ class EffectiveControlService {
     }
     if (requested && current.trust !== 'approved') {
       return { ...clone(current), status: 'needs_approval' };
+    }
+    if (requested) {
+      const sourceKey = current.projection?.distributionSourceControlKey || current.source?.distributedFrom;
+      if (sourceKey && manifest.skills[sourceKey]?.trust !== 'approved') {
+        const status = manifest.skills[sourceKey]?.trust === 'blocked' ? 'blocked' : 'needs_approval';
+        return { ...clone(current), status };
+      }
     }
     const conflictPool = scopeOptions.scope === 'project'
       ? this.getEffectiveSnapshot({

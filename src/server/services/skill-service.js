@@ -220,6 +220,22 @@ function normalizeRepoFileMode(mode) {
   return parsed > 0 ? parsed : null;
 }
 
+function isDistributionControlEntry(entry) {
+  return Boolean(
+    entry?.projection?.distributionSourceControlKey
+    || entry?.source?.distributedFrom
+  );
+}
+
+function isMigratedLegacyLocalEntry(entry, candidate, platform) {
+  if (!entry || entry.scope !== candidate.scope || entry.projectPath !== candidate.projectPath) return false;
+  if (entry.targetDirectory !== candidate.targetDirectory) return false;
+  if (entry.sourceKey !== `local:${platform}:${entry.targetDirectory}`) return false;
+  if (entry.source?.kind !== 'local') return false;
+  if (entry.projection?.managedLink) return false;
+  return true;
+}
+
 function normalizeSkillRelativePath(input, label = 'skill directory', options = {}) {
   return normalizeSafeRelativePath(input, label, {
     allowHiddenSegments: true,
@@ -572,7 +588,14 @@ class SkillService {
         format: normalized.format
       });
       const contentHash = this.artifactStore.hashFileTree?.(normalized.files);
-      if (existing && (!contentHash || existing.contentHash === contentHash)) return existing;
+      if (
+        existing
+        && (
+          !contentHash
+          || existing.contentHash === contentHash
+          || existing.verifiedContentHash === contentHash
+        )
+      ) return existing;
       return this.artifactStore.publishSkill({
         platform: this.platform,
         sourceKey,
@@ -677,6 +700,9 @@ class SkillService {
   }
 
   _applyControlState(skills, options = {}) {
+    // Native discovery can run without scanSkills (e.g. library bootstrap).
+    // Reconcile legacy import duplicates before reading control entries.
+    this._ensureLegacyControlMigration();
     if (!this.controlService) {
       return skills.map(skill => ({
         ...skill,
@@ -704,7 +730,8 @@ class SkillService {
           && item.targetDirectory === candidate.targetDirectory
           && item.sourceKey !== candidate.sourceKey
           && item.artifact?.root
-          && !(item.enabled === true && item.projection?.mode === 'native-symlink')
+          && !isDistributionControlEntry(item)
+          && isMigratedLegacyLocalEntry(item, candidate, this.platform)
         )) || null;
       }
       if (!entry) {

@@ -352,14 +352,11 @@ router.put('/trust', async (req, res) => {
         trust: req.body.trust,
         platform
       });
-      if (result.httpStatus) {
-        return res.status(result.httpStatus).json({
-          success: false,
-          status: result.status,
-          ...(result.message ? { message: result.message } : {})
-        });
+      const { httpStatus, ...payload } = result;
+      if (httpStatus) {
+        return res.status(httpStatus).json(payload);
       }
-      return res.json({ success: true, platform, ...result });
+      return res.json({ platform, ...payload });
     }
     const result = controlService.setSkillTrust({
       platform,

@@ -79,21 +79,57 @@ function normalizeFormat(format) {
   return value;
 }
 
-function hashFileTree(files) {
-  const hash = crypto.createHash('sha256');
-  const normalized = files
+function normalizeHashEntries(files) {
+  return files
     .map(file => ({
       relativePath: normalizeSafeRelativePath(file.relativePath, 'Skill artifact file path', { allowHiddenSegments: true }),
       mode: Number.isInteger(file.mode) ? file.mode & 0o777 : 0o644,
       content: contentBuffer(file)
     }))
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+}
 
-  for (const file of normalized) {
+/**
+ * Legacy identity: path plus bytes only. Every artifact published before
+ * executable modes were tracked uses this digest.
+ */
+function hashLegacyFileTree(files) {
+  const hash = crypto.createHash('sha256');
+  for (const file of normalizeHashEntries(files)) {
     hash.update(file.relativePath);
     hash.update('\0');
-    // Keep the existing digest for ordinary text files. Frame binary content and
-    // non-default modes so executable or binary-only changes create a new root.
+    hash.update(file.content);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function hashFileTree(files) {
+  const hash = crypto.createHash('sha256');
+  for (const file of normalizeHashEntries(files)) {
+    hash.update(file.relativePath);
+    hash.update('\0');
+    // Only executable bits and binary framing carry identity. Non-executable
+    // permission bits (e.g. 0o600 files written by the app itself) keep the
+    // legacy digest so approved artifacts are not re-flagged after upgrades.
+    if ((file.mode & 0o111) !== 0 || file.content.includes(0)) {
+      hash.update(`\0${file.mode & 0o111}:${file.content.length}\0`);
+    }
+    hash.update(file.content);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Digest produced by the first native-symlink distribution release. It framed
+ * binary content and any non-0644 mode with the full mode value.
+ */
+function hashPreviousFileTree(files) {
+  const hash = crypto.createHash('sha256');
+  for (const file of normalizeHashEntries(files)) {
+    hash.update(file.relativePath);
+    hash.update('\0');
     if (file.mode !== 0o644 || file.content.includes(0)) {
       hash.update(`\0${file.mode}:${file.content.length}\0`);
     }
@@ -136,11 +172,98 @@ function removePath(fsImpl, target) {
 }
 
 class SkillArtifactStore {
-  constructor({ root, fsImpl = fs, hashFileTree: hashTree = hashFileTree } = {}) {
+  constructor({
+    root,
+    fsImpl = fs,
+    hashFileTree: hashTree = hashFileTree,
+    hashLegacyFileTree: legacyHashTree = hashLegacyFileTree,
+    hashPreviousFileTree: previousHashTree = hashPreviousFileTree
+  } = {}) {
     if (!root || typeof root !== 'string') throw new Error('Skill artifact root is required');
     this.root = path.resolve(root);
     this.fs = fsImpl;
     this.hashFileTree = hashTree;
+    this.hashLegacyFileTree = legacyHashTree;
+    this.hashPreviousFileTree = previousHashTree;
+  }
+
+  _readArtifactTree(root) {
+    const files = [];
+    const visit = currentDir => {
+      for (const entry of this.fs.readdirSync(currentDir, { withFileTypes: true })) {
+        const sourcePath = path.join(currentDir, entry.name);
+        if (entry.isSymbolicLink()) throw new Error(`Skill artifact contains symlink: ${sourcePath}`);
+        if (entry.isDirectory()) {
+          visit(sourcePath);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        files.push({
+          relativePath: path.relative(root, sourcePath).split(path.sep).join('/'),
+          content: this.fs.readFileSync(sourcePath),
+          mode: this.fs.statSync(sourcePath).mode & 0o777
+        });
+      }
+    };
+    visit(root);
+    return files;
+  }
+
+  _storedTreeMatches(artifact, contentHash) {
+    const root = artifact?.root;
+    try {
+      if (!root || !this.fs.existsSync(root)) return false;
+      const stat = this.fs.lstatSync(root);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      return this.hashFileTree(this._readArtifactTree(root)) === contentHash;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * True only when the artifact still represents the same file tree as `files`.
+   * Digests from earlier layouts (bytes-only, or the first native-symlink
+   * release that framed full modes) are accepted only when the stored tree,
+   * including its real executable modes, hashes to the current digest. A
+   * successful verification is persisted so later scans compare digests only.
+   * Anything unverifiable is treated as a real change.
+   */
+  isSameContent({ artifact, files, contentHash } = {}) {
+    if (!artifact || typeof artifact.contentHash !== 'string' || !Array.isArray(files) || files.length === 0) {
+      return false;
+    }
+    const nextHash = contentHash || this.hashFileTree(files);
+    if (artifact.contentHash === nextHash) return true;
+    if (artifact.verifiedContentHash === nextHash) return true;
+    const matchesPriorDigest = (
+      (this.hashLegacyFileTree && artifact.contentHash === this.hashLegacyFileTree(files))
+      || (this.hashPreviousFileTree && artifact.contentHash === this.hashPreviousFileTree(files))
+    );
+    return matchesPriorDigest && this._storedTreeMatches(artifact, nextHash);
+  }
+
+  _rememberVerifiedDigest(artifact, contentHash) {
+    if (!artifact?.metadataPath || artifact.verifiedContentHash === contentHash) return artifact;
+    const persisted = {
+      ...artifact,
+      verifiedContentHash: contentHash,
+      verifiedAt: Date.now()
+    };
+    delete persisted.root;
+    delete persisted.metadataPath;
+    const tempPath = `${artifact.metadataPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      this.fs.writeFileSync(tempPath, `${JSON.stringify(persisted, null, 2)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600
+      });
+      this.fs.renameSync(tempPath, artifact.metadataPath);
+      return { ...artifact, verifiedContentHash: contentHash };
+    } catch {
+      removePath(this.fs, tempPath);
+      return artifact;
+    }
   }
 
   _artifactDir({ platform, sourceKey, format }) {
@@ -205,6 +328,28 @@ class SkillArtifactStore {
     const normalizedFiles = this._normalizeFiles(files);
     assertSafeMetadata(metadata);
     const contentHash = this.hashFileTree(normalizedFiles);
+    let existingArtifact = null;
+    try {
+      existingArtifact = this.get({
+        platform: paths.normalizedPlatform,
+        sourceKey: paths.sourceKey,
+        format: paths.normalizedFormat
+      });
+    } catch {
+      // Unreadable or unsafe legacy metadata must not block a fresh publish.
+      existingArtifact = null;
+    }
+    if (
+      existingArtifact
+      && existingArtifact.state === 'ready'
+      && existingArtifact.contentHash !== contentHash
+      && this.isSameContent({ artifact: existingArtifact, files: normalizedFiles, contentHash })
+    ) {
+      // Same approved tree published under an older digest. Keep its root
+      // (links may be pinned to it) and remember the verified digest so later
+      // refreshes do not re-read the stored tree.
+      return this._rememberVerifiedDigest(existingArtifact, contentHash);
+    }
     const now = Date.now();
     const safeMetadata = clone(metadata);
     const artifactMetadata = {
@@ -354,5 +499,7 @@ class SkillArtifactStore {
 
 module.exports = {
   SkillArtifactStore,
-  hashFileTree
+  hashFileTree,
+  hashLegacyFileTree,
+  hashPreviousFileTree
 };

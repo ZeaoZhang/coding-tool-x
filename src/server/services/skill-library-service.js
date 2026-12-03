@@ -1,11 +1,13 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('node:path');
 const crypto = require('crypto');
 
 const DISTRIBUTION_MARKER = 'distributionSourceControlKey';
 const DISTRIBUTION_SOURCE_MARKER = 'distributedFrom';
 const DISTRIBUTION_KEY_PREFIX = 'skill-distribution';
+const VALID_TRUST = new Set(['pending', 'approved', 'blocked', 'needs_review']);
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -199,15 +201,7 @@ class SkillLibraryService {
       if (!inspection || typeof inspection !== 'object') {
         return { status: 'error', enabled: false, path: null, artifactRoot: null };
       }
-      const status = inspection.status || inspection.state;
-      if (
-        status === 'unsupported'
-        && inspection.error
-        && entry.projection?.path
-      ) {
-        const fallback = this._inspectPath(entry.projection.path, entry);
-        if (fallback) return fallback;
-      }
+      const status = inspection.error ? 'error' : (inspection.status || inspection.state);
       return {
         status: status || 'disabled',
         enabled: status === 'enabled' || status === 'native',
@@ -231,82 +225,6 @@ class SkillLibraryService {
     };
   }
 
-  _inspectPath(targetPath, entry) {
-    let stat;
-    try {
-      stat = fs.lstatSync(targetPath);
-    } catch (error) {
-      if (error.code !== 'ENOENT') {
-        return {
-          status: 'error',
-          enabled: false,
-          path: targetPath,
-          artifactRoot: entry.artifact?.root || null,
-          message: error.message
-        };
-      }
-      return {
-        status: 'disabled',
-        enabled: false,
-        path: targetPath,
-        artifactRoot: entry.artifact?.root || null,
-        owned: false
-      };
-    }
-    const expectedRoot = entry.artifact?.root || null;
-    if (stat.isSymbolicLink()) {
-      let linked = null;
-      try {
-        const value = fs.readlinkSync(targetPath);
-        linked = path.isAbsolute(value) ? path.resolve(value) : path.resolve(path.dirname(targetPath), value);
-      } catch {
-        return {
-          status: 'conflict',
-          enabled: false,
-          path: targetPath,
-          artifactRoot: expectedRoot,
-          owned: false,
-          conflictWith: 'foreign-link'
-        };
-      }
-      const owned = Boolean(expectedRoot) && (
-        samePath(linked, expectedRoot)
-        || (() => {
-          try {
-            return samePath(fs.realpathSync(linked), fs.realpathSync(expectedRoot));
-          } catch {
-            return false;
-          }
-        })()
-      );
-      return {
-        status: owned ? 'enabled' : 'conflict',
-        enabled: owned,
-        path: targetPath,
-        artifactRoot: expectedRoot,
-        owned,
-        ...(owned ? {} : { conflictWith: 'foreign-link' })
-      };
-    }
-    if (stat.isDirectory()) {
-      return {
-        status: 'native',
-        enabled: true,
-        path: targetPath,
-        artifactRoot: expectedRoot,
-        owned: false,
-        conflictWith: 'native-directory'
-      };
-    }
-    return {
-      status: 'conflict',
-      enabled: false,
-      path: targetPath,
-      artifactRoot: expectedRoot,
-      owned: false,
-      conflictWith: 'native-directory'
-    };
-  }
 
   _allEntries(platforms) {
     const entries = [];
@@ -387,8 +305,7 @@ class SkillLibraryService {
 
   _isImportedDistributionEntry(entry, sourceEntries, distributionEntries, capability) {
     const own = this._inspect(entry.platform, entry, capability);
-    if (!own.artifactRoot) return false;
-    if (own.status !== 'enabled' && own.status !== 'conflict') return false;
+    if (own.status !== 'conflict' || !own.artifactRoot || samePath(own.artifactRoot, entry.artifact?.root)) return false;
     const candidates = [...sourceEntries, ...distributionEntries];
     return candidates.some(other => (
       other.controlKey !== entry.controlKey
@@ -758,6 +675,10 @@ class SkillLibraryService {
   setTrust({ controlKey, trust, platform = null } = {}) {
     const key = String(controlKey || '').trim();
     if (!key) return refusal('invalid_request', 'Missing controlKey', 400);
+    const trustValue = String(trust || '').trim();
+    if (!VALID_TRUST.has(trustValue)) {
+      return refusal('invalid_request', 'trust must be one of pending, approved, blocked, needs_review', 400);
+    }
     const entry = this.controlService.getSkill(key, { scope: 'user' });
     if (!entry || entry.kind !== 'skill') return refusal('not_found', 'Skill library entry not found', 404);
     if (platform && normalizePlatformKey(platform) !== normalizePlatformKey(entry.platform)) {
@@ -770,22 +691,165 @@ class SkillLibraryService {
     const state = this._buildState();
     const group = state.groups.find(item => item.entries.some(candidate => candidate.controlKey === key));
     const entries = group ? group.entries : [entry];
+    const failures = [];
+    const affectedControlKeys = [];
     let primaryResult = null;
     for (const candidate of entries) {
-      const result = this.controlService.setSkillTrust({
-        platform: candidate.platform,
-        controlKey: candidate.controlKey,
-        scope: 'user',
-        projectPath: null,
-        trust
+      try {
+        const result = this.controlService.setSkillTrust({
+          platform: candidate.platform,
+          controlKey: candidate.controlKey,
+          scope: 'user',
+          projectPath: null,
+          trust: trustValue
+        });
+        affectedControlKeys.push(candidate.controlKey);
+        if (!group || candidate.controlKey === group.primary.controlKey) primaryResult = result;
+        const projectionState = result?.projection?.state;
+        const hadManagedLink = isPlainObject(candidate.projection?.managedLink);
+        const sourceFailed = trustValue !== 'approved' && (
+          result?.status === 'projection_failed'
+          || projectionState === 'error'
+          || (projectionState === 'conflict' && (
+            hadManagedLink || result?.projection?.conflictWith === 'foreign-link'
+          ))
+          || (projectionState === 'unsupported' && hadManagedLink)
+        );
+        if (sourceFailed) {
+          failures.push({
+            controlKey: candidate.controlKey,
+            platform: normalizePlatformKey(candidate.platform),
+            status: projectionState === 'conflict' ? 'conflict' : (projectionState || 'projection_failed'),
+            message: result.lastError
+              || (projectionState === 'conflict'
+                ? 'Source Skill projection could not be removed'
+                : 'Source Skill projection is unavailable; target retained for retry')
+          });
+        }
+      } catch (error) {
+        failures.push({
+          controlKey: candidate.controlKey,
+          platform: normalizePlatformKey(candidate.platform),
+          status: 'trust_failed',
+          message: error.message
+        });
+      }
+    }
+    if (!primaryResult) {
+      const failure = failures[0];
+      return refusal('projection_failed', failure?.message || 'Skill trust could not be updated', 500);
+    }
+
+    const result = {
+      trust: primaryResult.trust || trustValue,
+      enabled: primaryResult.enabled === true,
+      controlKey: primaryResult.controlKey || key,
+      affectedControlKeys
+    };
+
+    if (trustValue === 'approved') {
+      if (failures.length > 0) {
+        return {
+          success: false,
+          status: 'partial_failure',
+          ...result,
+          disabledControlKeys: [],
+          failures,
+          message: `Failed to update trust for ${failures.length} grouped Skill record(s)`,
+          httpStatus: 500
+        };
+      }
+      return { success: true, ...result };
+    }
+
+    const sourceControlKeys = new Set(entries.map(candidate => candidate.controlKey));
+    let persisted = [];
+    try {
+      persisted = typeof this.controlService.listSkills === 'function'
+        ? this.controlService.listSkills({ scope: 'user' })
+        : this._allEntries(state.platforms);
+    } catch (error) {
+      failures.push({
+        controlKey: key,
+        platform: normalizePlatformKey(entry.platform),
+        status: 'targets_unavailable',
+        message: error.message
       });
-      if (!group || candidate.controlKey === group.primary.controlKey) primaryResult = result;
+    }
+    const targets = (Array.isArray(persisted) ? persisted : []).filter(candidate => (
+      candidate
+      && candidate.kind === 'skill'
+      && isDistributionEntry(candidate)
+      && sourceControlKeys.has(distributionSourceKey(candidate))
+    ));
+
+    const disabledControlKeys = [];
+    for (const target of targets) {
+      try {
+        const capability = this._capability(target.platform);
+        if (capability.mode === 'unsupported') {
+          const hasReceipt = isPlainObject(target.projection?.managedLink);
+          if (hasReceipt || target.enabled === true) {
+            failures.push({
+              controlKey: target.controlKey,
+              platform: normalizePlatformKey(target.platform),
+              status: 'unsupported',
+              message: `Skill projection is unavailable for platform ${normalizePlatformKey(target.platform)}; target retained for retry`
+            });
+          }
+          continue;
+        }
+        const next = this.controlService.setSkillEnabled({
+          platform: target.platform,
+          controlKey: target.controlKey,
+          scope: 'user',
+          projectPath: null,
+          enabled: false
+        });
+        const targetState = next?.projection?.state;
+        if (
+          next
+          && next.enabled === false
+          && next.status !== 'conflict'
+          && next.status !== 'projection_failed'
+          && targetState !== 'error'
+          && targetState !== 'conflict'
+        ) {
+          disabledControlKeys.push(target.controlKey);
+        } else {
+          const refused = this._resultFromControl(next, false);
+          failures.push({
+            controlKey: target.controlKey,
+            platform: normalizePlatformKey(target.platform),
+            status: refused.status || 'projection_failed',
+            message: refused.message || next?.lastError || 'Distributed Skill target could not be disabled'
+          });
+        }
+      } catch (error) {
+        failures.push({
+          controlKey: target.controlKey,
+          platform: normalizePlatformKey(target.platform),
+          status: 'projection_failed',
+          message: error.message
+        });
+      }
+    }
+
+    if (failures.length > 0) {
+      return {
+        success: false,
+        status: 'partial_failure',
+        ...result,
+        disabledControlKeys,
+        failures,
+        message: `Failed to revoke ${failures.length} Skill distribution record(s)`,
+        httpStatus: 500
+      };
     }
     return {
-      trust: primaryResult?.trust || trust,
-      enabled: primaryResult?.enabled === true,
-      controlKey: primaryResult?.controlKey || key,
-      affectedControlKeys: entries.map(candidate => candidate.controlKey)
+      success: true,
+      ...result,
+      disabledControlKeys
     };
   }
 
@@ -824,12 +888,20 @@ class SkillLibraryService {
 
     const targetKey = distributionControlKey(platform, source.controlKey);
     const existing = this.controlService.getSkill(targetKey, { scope: 'user' });
-    if (existing) {
-      const inspected = this._inspect(platform, existing, capability);
+    const inspected = existing && this._inspect(platform, existing, capability);
+    if (inspected) {
+      if (inspected.status === 'unsupported' || inspected.status === 'error') {
+        return refusal(inspected.status, inspected.message || 'Unable to verify the destination Skill link');
+      }
       if (inspected.status === 'native' || inspected.status === 'conflict') {
         return refusal('conflict', inspected.conflictWith
           ? `Destination conflicts with ${inspected.conflictWith}`
           : 'Destination directory is already occupied');
+      }
+      if (enabled && inspected.status === 'enabled'
+        && samePath(inspected.artifactRoot, source.artifact.root)
+        && samePath(existing.artifact?.root, source.artifact.root)) {
+        return success('enabled');
       }
     }
 
@@ -849,23 +921,16 @@ class SkillLibraryService {
     if (built.error) return built.error;
     const targetEntry = built.entry;
 
-    if (existing) {
-      const inspected = this._inspect(platform, existing, capability);
-      if (inspected.status === 'enabled') {
-        const sameArtifact = samePath(inspected.artifactRoot, source.artifact.root)
-          && samePath(existing.artifact?.root, source.artifact.root);
-        if (!sameArtifact) {
-          const disabled = this.controlService.setSkillEnabled({
-            platform,
-            controlKey: targetKey,
-            scope: 'user',
-            projectPath: null,
-            enabled: false
-          });
-          if (!disabled || disabled.enabled !== false || disabled.status === 'conflict' || disabled.status === 'projection_failed') {
-            return this._resultFromControl(disabled, false);
-          }
-        }
+    if (inspected?.status === 'enabled') {
+      const disabled = this.controlService.setSkillEnabled({
+        platform,
+        controlKey: targetKey,
+        scope: 'user',
+        projectPath: null,
+        enabled: false
+      });
+      if (!disabled || disabled.enabled !== false || disabled.status === 'conflict' || disabled.status === 'projection_failed') {
+        return this._resultFromControl(disabled, false);
       }
     }
 

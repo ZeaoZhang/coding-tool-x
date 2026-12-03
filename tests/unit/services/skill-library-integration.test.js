@@ -135,6 +135,56 @@ describe('SkillLibraryService with SkillProjectionService', () => {
     }).artifact.root).toBe(v2);
   });
 
+  test('retrying enable keeps the link manageable through a subsequent disable', () => {
+    const root = writeSkill(path.join(artifactRoot, 'retry'), '# Retry');
+    const source = controlService.registerSkill(makeSource('claude', 'retry', root));
+    const target = { controlKey: source.controlKey, platform: 'codex' };
+    expect(service.setDistribution({ ...target, enabled: true }).success).toBe(true);
+    expect(service.setDistribution({ ...target, enabled: true }).success).toBe(true);
+    expect(service.setDistribution({ ...target, enabled: false }).success).toBe(true);
+    expect(fs.lstatSync(path.join(nativeRoots.codex, 'retry'), { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8')).toBe('# Retry');
+  });
+
+  test('a source linked by its own CLI remains visible after sharing its version with another CLI', () => {
+    const root = writeSkill(path.join(artifactRoot, 'shared'), '# Shared');
+    const { controlKey } = controlService.registerSkill(makeSource('claude', 'shared', root));
+    for (const platform of ['claude', 'codex']) {
+      expect(service.setDistribution({ controlKey, platform, enabled: true }).success).toBe(true);
+    }
+    expect(service.listLibrary().skills).toEqual([expect.objectContaining({
+      controlKey,
+      targets: expect.objectContaining({
+        claude: { status: 'enabled', enabled: true }, codex: { status: 'enabled', enabled: true }
+      })
+    })]);
+    expect(service.setDistribution({ controlKey, platform: 'codex', enabled: false }).success).toBe(true);
+    expect(fs.realpathSync(path.join(nativeRoots.claude, 'shared'))).toBe(fs.realpathSync(root));
+  });
+
+  test('reads display metadata for a legacy control entry with only a directory name', () => {
+    const root = writeSkill(path.join(artifactRoot, 'legacy', 'content'), '# Help');
+    fs.writeFileSync(path.join(path.dirname(root), 'metadata.json'), JSON.stringify({ name: 'Help', description: 'Usage guide' }));
+    controlService.registerSkill(makeSource('claude', 'legacy', root, { name: '', description: '' }));
+    expect(service.listLibrary().skills[0]).toMatchObject({ name: 'Help', description: 'Usage guide' });
+  });
+
+  test('keeps the ownership receipt when the CLI root can no longer be safely inspected', () => {
+    const root = writeSkill(path.join(artifactRoot, 'offline'), '# Offline');
+    const source = controlService.registerSkill(makeSource('claude', 'offline', root));
+    const target = { platform: 'codex', controlKey: source.controlKey };
+    expect(service.setDistribution({ ...target, enabled: true }).success).toBe(true);
+    const savedRoot = `${nativeRoots.codex}-saved`;
+    fs.renameSync(nativeRoots.codex, savedRoot);
+    fs.symlinkSync(savedRoot, nativeRoots.codex, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(service.setDistribution({ ...target, enabled: true })).toMatchObject({ success: false, status: 'error' });
+    expect(service.listLibrary().skills[0].targets.codex.status).toBe('error');
+    fs.unlinkSync(nativeRoots.codex);
+    fs.renameSync(savedRoot, nativeRoots.codex);
+    expect(service.setDistribution({ ...target, enabled: false }).success).toBe(true);
+    expect(fs.lstatSync(path.join(nativeRoots.codex, 'offline'), { throwIfNoEntry: false })).toBeUndefined();
+  });
+
   test('preserves a real destination directory and reports conflict', () => {
     const artifact = writeSkill(path.join(artifactRoot, 'claude', 'beta', 'v1'), '# Beta');
     const source = makeSource('claude', 'beta', artifact);

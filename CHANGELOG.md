@@ -13,6 +13,12 @@
 - **Skill 有效控制面** - Skill 仓库只保存 source reference；手动刷新异步下载仓库中全部 Skill 的完整目录，不保存仓库归档或 tree，并按五个平台的 native format 分开持久化
 - **Skill 缓存与开关** - 所有扫描到的 Skill 默认登记为 `managed=true`；新远端 Skill 默认 `needs_review/disabled`，`enabled` 控制实际 CLI/OMP 加载，关闭只撤销 native projection
 
+### Fixed
+- 重复启用同一 Skill 会保留链接归属记录。来源和目标 CLI 同时启用时，技能库继续显示来源，并可独立关闭各目标。
+- 撤销 Skill 信任会解除已分发的受管链接。无法安全解除时，接口列出失败目标并保留重试所需的记录。
+- 升级会校验旧 Skill 的文件内容和可执行权限，保留可验证的审批状态，并合并能够确认来自同一原生目录的重复登记。
+- 配置备份包含各 CLI 正在使用的受管 Skill 和固定版本。恢复时沿用已校验的内容，并保留目标位置已有的原生目录和外部链接。
+
 ### Changed
 - **兼容性边界明确** - 用户配置禁止任意 Node.js 模块、函数值和 shell 命令；特殊 SQLite、OAuth/keychain、非标准配置及 fork 语义继续由专用 capability driver 负责；既有 CLI/API 兼容路径与 mock seam 保持有意稳定。
 - **手动刷新边界** - Skill 页面进入、浏览器刷新、切换页面和添加/修改仓库只读取或保存本地状态；只有用户手动点击刷新才触发远端网络任务。
