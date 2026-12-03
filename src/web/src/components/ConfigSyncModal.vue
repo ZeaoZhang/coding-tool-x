@@ -58,9 +58,6 @@
         <n-form-item label="配置类型">
           <n-checkbox-group v-model:value="syncOptions.configTypes">
             <n-space>
-              <n-checkbox value="skills" :disabled="syncOptions.target === 'workspace'">
-                Skills
-              </n-checkbox>
               <n-checkbox value="agents">Agents</n-checkbox>
               <n-checkbox value="commands">Commands</n-checkbox>
             </n-space>
@@ -73,28 +70,6 @@
     <div v-if="currentStep === 2" class="step-content">
       <n-spin :show="loading">
         <div v-if="!loading && availableConfigs">
-          <!-- Skills -->
-          <n-collapse v-if="syncOptions.configTypes.includes('skills') && availableConfigs.skills?.length" default-expanded-names="skills">
-            <n-collapse-item title="Skills" name="skills">
-              <template #header-extra>
-                <n-badge :value="selectedItems.skills?.length || 0" :max="99" />
-              </template>
-              <n-checkbox-group v-model:value="selectedItems.skills">
-                <n-space vertical>
-                  <n-checkbox 
-                    v-for="item in availableConfigs.skills" 
-                    :key="item.directory"
-                    :value="item"
-                  >
-                    <span class="config-item-name">{{ item.name }}</span>
-                    <span class="config-item-desc">{{ item.description }}</span>
-                    <n-tag size="small" type="info">{{ item.files }} 文件</n-tag>
-                  </n-checkbox>
-                </n-space>
-              </n-checkbox-group>
-            </n-collapse-item>
-          </n-collapse>
-
           <!-- Agents -->
           <n-collapse v-if="syncOptions.configTypes.includes('agents') && availableConfigs.agents?.length" default-expanded-names="agents">
             <n-collapse-item title="Agents" name="agents">
@@ -246,7 +221,6 @@ const availableConfigs = ref(null)
 
 // 选中的项目
 const selectedItems = ref({
-  skills: [],
   agents: [],
   commands: []
 })
@@ -256,8 +230,7 @@ const preview = ref(null)
 
 // 计算选中数量
 const totalSelected = computed(() => {
-  return (selectedItems.value.skills?.length || 0) +
-         (selectedItems.value.agents?.length || 0) +
+  return (selectedItems.value.agents?.length || 0) +
          (selectedItems.value.commands?.length || 0)
 })
 
@@ -409,7 +382,6 @@ watch(() => props.visible, (val) => {
     availableConfigs.value = null
     preview.value = null
     selectedItems.value = {
-      skills: [],
       agents: [],
       commands: []
     }

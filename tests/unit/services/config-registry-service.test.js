@@ -189,6 +189,245 @@ test('migrates each legacy Skill platform flag independently', () => {
   ).enabled).toBe(false);
 });
 
+test('reconciles an existing native twin into the migrated local control entry', () => {
+  const { ControlManifestStore } = require('../../../src/server/services/control-manifest-store');
+  const { EffectiveControlService } = require('../../../src/server/services/effective-control-service');
+  const controlService = new EffectiveControlService({
+    store: new ControlManifestStore({
+      userPath: path.join(baseDir, 'effective-control.json'),
+      projectPathResolver: ({ projectPath }) => path.join(projectPath, '.ctx-control.json'),
+      fsImpl: fs
+    })
+  });
+  const service = new ConfigRegistryService({ controlService });
+  service.setItem('skills', 'imported-skill', {
+    enabled: true,
+    platforms: { claude: true },
+    source: 'imported'
+  });
+  writeFile(path.join(configsDir, 'skills', 'imported-skill', 'SKILL.md'), '# imported');
+  const artifactRoot = path.join(baseDir, 'artifacts', 'claude', 'shared');
+  fs.mkdirSync(artifactRoot, { recursive: true });
+  fs.writeFileSync(path.join(artifactRoot, 'SKILL.md'), '# imported');
+  const artifact = {
+    root: artifactRoot,
+    contentHash: 'a'.repeat(64),
+    state: 'ready',
+    fetchedAt: 1
+  };
+  const localKey = 'skill:claude:user:user:local:claude:imported-skill';
+  const nativeKey = 'skill:claude:user:user:native:claude:imported-skill';
+  controlService.registerSkill({
+    kind: 'skill',
+    controlKey: localKey,
+    platform: 'claude',
+    scope: 'user',
+    projectPath: null,
+    sourceKey: 'local:claude:imported-skill',
+    source: { kind: 'local', repoId: null, fullDirectory: 'imported-skill', revision: null },
+    artifact,
+    targetDirectory: 'imported-skill',
+    cached: true,
+    enabled: true,
+    trust: 'approved',
+    projection: { mode: 'native-symlink', state: 'enabled', sourceKey: 'local:claude:imported-skill' },
+    managed: true
+  });
+  controlService.registerSkill({
+    kind: 'skill',
+    controlKey: nativeKey,
+    platform: 'claude',
+    scope: 'user',
+    projectPath: null,
+    sourceKey: 'native:claude:imported-skill',
+    source: { kind: 'native', repoId: null, fullDirectory: 'imported-skill', revision: null },
+    artifact: { ...artifact, root: path.join(baseDir, 'artifacts', 'claude', 'native') },
+    targetDirectory: 'imported-skill',
+    cached: true,
+    enabled: true,
+    trust: 'approved',
+    projection: { mode: 'native-symlink', state: 'enabled', sourceKey: 'native:claude:imported-skill' },
+    managed: true
+  });
+
+  service.migrateSkillControls();
+
+  expect(controlService.getSkill(localKey, { scope: 'user' })).toEqual(expect.objectContaining({
+    enabled: true,
+    trust: 'approved'
+  }));
+  expect(controlService.getSkill(nativeKey, { scope: 'user' })).toBeNull();
+});
+
+test('creates the migrated local entry without leaving a native twin', () => {
+  const { SkillArtifactStore } = require('../../../src/server/services/skill-artifact-store');
+  const { ControlManifestStore } = require('../../../src/server/services/control-manifest-store');
+  const { EffectiveControlService } = require('../../../src/server/services/effective-control-service');
+  const controlService = new EffectiveControlService({
+    store: new ControlManifestStore({
+      userPath: path.join(baseDir, 'effective-control.json'),
+      projectPathResolver: ({ projectPath }) => path.join(projectPath, '.ctx-control.json'),
+      fsImpl: fs
+    })
+  });
+  const service = new ConfigRegistryService({
+    controlService,
+    artifactStore: new SkillArtifactStore({ root: path.join(baseDir, 'artifacts') })
+  });
+  writeFile(path.join(configsDir, 'skills', 'fresh-import', 'SKILL.md'), '# fresh');
+  service.setItem('skills', 'fresh-import', {
+    enabled: true,
+    platforms: { claude: true },
+    source: 'imported'
+  });
+  const nativeKey = 'skill:claude:user:user:native:claude:fresh-import';
+  const nativeArtifact = service.artifactStore.publishSkill({
+    platform: 'claude',
+    sourceKey: 'native:claude:fresh-import',
+    format: 'claude-skill-v1',
+    files: [{ relativePath: 'SKILL.md', content: '# fresh' }],
+    metadata: { name: 'fresh-import' }
+  });
+  controlService.registerSkill({
+    kind: 'skill',
+    controlKey: nativeKey,
+    platform: 'claude',
+    scope: 'user',
+    projectPath: null,
+    sourceKey: 'native:claude:fresh-import',
+    source: { kind: 'native', repoId: null, fullDirectory: 'fresh-import', revision: null },
+    artifact: { root: nativeArtifact.root, contentHash: nativeArtifact.contentHash, state: 'ready', fetchedAt: 1 },
+    targetDirectory: 'fresh-import',
+    cached: true,
+    enabled: true,
+    trust: 'approved',
+    projection: { mode: 'native-symlink', state: 'enabled', sourceKey: 'native:claude:fresh-import' },
+    managed: true
+  });
+
+  service.migrateSkillControls();
+
+  expect(controlService.getSkill(
+    'skill:claude:user:user:local:claude:fresh-import',
+    { scope: 'user' }
+  )).toEqual(expect.objectContaining({ enabled: true, trust: 'approved' }));
+  expect(controlService.getSkill(nativeKey, { scope: 'user' })).toBeNull();
+});
+
+test('keeps a same-name native control entry when its content differs', () => {
+  const { ControlManifestStore } = require('../../../src/server/services/control-manifest-store');
+  const { EffectiveControlService } = require('../../../src/server/services/effective-control-service');
+  const controlService = new EffectiveControlService({
+    store: new ControlManifestStore({
+      userPath: path.join(baseDir, 'effective-control.json'),
+      projectPathResolver: ({ projectPath }) => path.join(projectPath, '.ctx-control.json'),
+      fsImpl: fs
+    })
+  });
+  const service = new ConfigRegistryService({ controlService });
+  service.setItem('skills', 'same-name', {
+    enabled: true,
+    platforms: { claude: true },
+    source: 'imported'
+  });
+  const localKey = 'skill:claude:user:user:local:claude:same-name';
+  const nativeKey = 'skill:claude:user:user:native:claude:same-name';
+  for (const [controlKey, sourceKey, contentHash] of [
+    [localKey, 'local:claude:same-name', 'a'.repeat(64)],
+    [nativeKey, 'native:claude:same-name', 'b'.repeat(64)]
+  ]) {
+    controlService.registerSkill({
+      kind: 'skill',
+      controlKey,
+      platform: 'claude',
+      scope: 'user',
+      projectPath: null,
+      sourceKey,
+      source: { kind: sourceKey.startsWith('native:') ? 'native' : 'local', repoId: null, fullDirectory: 'same-name', revision: null },
+      artifact: { root: path.join(baseDir, 'artifacts', sourceKey.includes('native') ? 'native' : 'local'), contentHash, state: 'ready', fetchedAt: 1 },
+      targetDirectory: 'same-name',
+      cached: true,
+      enabled: true,
+      trust: 'approved',
+      projection: { mode: 'native-symlink', state: 'enabled', sourceKey },
+      managed: true
+    });
+  }
+
+  service.migrateSkillControls();
+
+  expect(controlService.getSkill(localKey, { scope: 'user' })).not.toBeNull();
+  expect(controlService.getSkill(nativeKey, { scope: 'user' })).not.toBeNull();
+});
+
+test('never removes a distribution target that happens to share the migrated name', () => {
+  const { ControlManifestStore } = require('../../../src/server/services/control-manifest-store');
+  const { EffectiveControlService } = require('../../../src/server/services/effective-control-service');
+  const controlService = new EffectiveControlService({
+    store: new ControlManifestStore({
+      userPath: path.join(baseDir, 'effective-control.json'),
+      projectPathResolver: ({ projectPath }) => path.join(projectPath, '.ctx-control.json'),
+      fsImpl: fs
+    })
+  });
+  const service = new ConfigRegistryService({ controlService });
+  service.setItem('skills', 'distributed-name', {
+    enabled: true,
+    platforms: { claude: true },
+    source: 'imported'
+  });
+  const localKey = 'skill:claude:user:user:local:claude:distributed-name';
+  const nativeKey = 'skill:claude:user:user:native:claude:distributed-name';
+  const artifact = { root: path.join(baseDir, 'artifacts', 'shared'), contentHash: 'c'.repeat(64), state: 'ready', fetchedAt: 1 };
+  controlService.registerSkill({
+    kind: 'skill',
+    controlKey: localKey,
+    platform: 'claude',
+    scope: 'user',
+    projectPath: null,
+    sourceKey: 'local:claude:distributed-name',
+    source: { kind: 'local', repoId: null, fullDirectory: 'distributed-name', revision: null },
+    artifact,
+    targetDirectory: 'distributed-name',
+    cached: true,
+    enabled: true,
+    trust: 'approved',
+    projection: { mode: 'native-symlink', state: 'enabled', sourceKey: 'local:claude:distributed-name' },
+    managed: true
+  });
+  controlService.registerSkill({
+    kind: 'skill',
+    controlKey: nativeKey,
+    platform: 'claude',
+    scope: 'user',
+    projectPath: null,
+    sourceKey: 'native:claude:distributed-name',
+    source: {
+      kind: 'native',
+      repoId: null,
+      fullDirectory: 'distributed-name',
+      revision: null,
+      distributedFrom: 'skill:claude:user:user:repo:shared'
+    },
+    artifact,
+    targetDirectory: 'distributed-name',
+    cached: true,
+    enabled: true,
+    trust: 'approved',
+    projection: {
+      mode: 'native-symlink',
+      state: 'enabled',
+      sourceKey: 'native:claude:distributed-name',
+      distributionSourceControlKey: 'skill:claude:user:user:repo:shared'
+    },
+    managed: true
+  });
+
+  service.migrateSkillControls();
+
+  expect(controlService.getSkill(nativeKey, { scope: 'user' })).not.toBeNull();
+});
+
 test('rejects prototype keys across registry lookups and mutations', () => {
   const service = new ConfigRegistryService();
   expect(() => service.getItem('commands', '__proto__')).toThrow(/config name/i);

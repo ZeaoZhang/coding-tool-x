@@ -5,24 +5,10 @@ const os = require('os');
 const path = require('path');
 const toml = require('@iarna/toml');
 const tomlStringify = require('@iarna/toml').stringify;
-const { ok, failed } = require('../driver-result');
+const { ok, failed, unsupported } = require('../driver-result');
 const { assertNoSymlinkComponents } = require('../project-config');
 
 const CONFIG_TYPES = {
-  skills: {
-    isDirectory: true,
-    markerFile: 'SKILL.md',
-    claudeTarget: 'skills',
-    codexTarget: 'skills',
-    codexSupported: true,
-    geminiTarget: 'skills',
-    geminiSupported: true,
-    opencodeTarget: 'skills',
-    opencodeLegacyTarget: 'skill',
-    opencodeSupported: true,
-    ompTarget: 'skills',
-    ompSupported: true
-  },
   commands: {
     isDirectory: false,
     extension: '.md',
@@ -81,24 +67,6 @@ function copyDirRecursive(src, dest) {
     const target = path.join(dest, entry.name);
     if (entry.isDirectory()) copyDirRecursive(source, target);
     else fs.copyFileSync(source, target);
-  }
-}
-
-function copyDirWithConversion(src, dest, transform) {
-  ensureDir(dest);
-  const textExtensions = new Set(['.md', '.txt', '.json', '.js', '.ts', '.py', '.sh', '.yaml', '.yml']);
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const source = path.join(src, entry.name);
-    const target = path.join(dest, entry.name);
-    if (entry.isDirectory()) {
-      copyDirWithConversion(source, target, transform);
-      continue;
-    }
-    if (!textExtensions.has(path.extname(entry.name).toLowerCase())) {
-      fs.copyFileSync(source, target);
-      continue;
-    }
-    fs.writeFileSync(target, transform(source, fs.readFileSync(source, 'utf8')), 'utf8');
   }
 }
 
@@ -281,16 +249,6 @@ function createResourceSyncDriver({ platform, configTypes = CONFIG_TYPES, resour
       writeCodexConfig(codexConfig);
       return { success: true, target: config.codexConfigPath, warnings };
     }
-    if (type === 'skills') {
-      const target = targetPath(type, safeName);
-      copyDirWithConversion(sourcePath, target, (filePath, content) => {
-        if (path.basename(filePath) !== 'SKILL.md') return content;
-        const result = converter().convertSkillToCodex(content);
-        warnings.push(...(result.warnings || []));
-        return result.content;
-      });
-      return { success: true, target, warnings };
-    }
     if (type === 'commands') {
       const result = converter().convertCommandToCodex(fs.readFileSync(sourcePath, 'utf8'));
       warnings.push(...(result.warnings || []));
@@ -360,6 +318,7 @@ function createResourceSyncDriver({ platform, configTypes = CONFIG_TYPES, resour
   }
 
   const invoke = (operation, args) => {
+    if (args[0] === 'skills') return unsupported(platform, 'resourceSync', operation);
     try {
       const value = operation === 'sync' ? sync(...args) : remove(...args);
       const wrap = data => ok(platform, 'resourceSync', operation, data);

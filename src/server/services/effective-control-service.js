@@ -323,6 +323,12 @@ class EffectiveControlService {
     return registered;
   }
 
+  listSkills({ scope = 'user', projectPath = null } = {}) {
+    const scopeOptions = normalizeScope(scope, projectPath);
+    const manifest = this._readScope(scopeOptions);
+    return Object.values(manifest.skills || {}).filter(Boolean).map(clone);
+  }
+
   _updateSkill(controlKey, scopeOptions, updater) {
     const manifest = this._readScope(scopeOptions);
     const skills = ensureMap(manifest, 'skills');
@@ -366,6 +372,13 @@ class EffectiveControlService {
     }
     if (requested && current.trust !== 'approved') {
       return { ...clone(current), status: 'needs_approval' };
+    }
+    if (requested) {
+      const sourceKey = current.projection?.distributionSourceControlKey || current.source?.distributedFrom;
+      if (sourceKey && manifest.skills[sourceKey]?.trust !== 'approved') {
+        const status = manifest.skills[sourceKey]?.trust === 'blocked' ? 'blocked' : 'needs_approval';
+        return { ...clone(current), status };
+      }
     }
     const conflictPool = scopeOptions.scope === 'project'
       ? this.getEffectiveSnapshot({
@@ -415,9 +428,12 @@ class EffectiveControlService {
         if (projectionResult.status === 'conflict' || projectionResult.state === 'conflict') {
           const conflicted = {
             ...next,
-            enabled: false,
+            enabled: requested ? false : current.enabled === true,
             projection: { ...next.projection, ...clone(projectionResult) },
-            status: 'conflict'
+            status: 'conflict',
+            lastError: projectionResult.conflictWith
+              ? `Skill projection conflict: ${projectionResult.conflictWith}`
+              : (next.lastError || null)
           };
           manifest.skills[controlKey] = conflicted;
           this._writeScope(scopeOptions, manifest);
@@ -458,6 +474,11 @@ class EffectiveControlService {
           const projectionResult = this.projection?.disable?.(next);
           if (projectionResult && typeof projectionResult.then !== 'function') {
             next.projection = { ...next.projection, ...projectionResult };
+            if (projectionResult.status === 'conflict' || projectionResult.state === 'conflict') {
+              next.lastError = projectionResult.conflictWith
+                ? `Skill projection conflict: ${projectionResult.conflictWith}`
+                : next.lastError;
+            }
           }
         } catch (error) {
           next.projection = { ...next.projection, state: 'error', status: 'error', updatedAt: this.clock() };

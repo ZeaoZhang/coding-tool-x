@@ -128,11 +128,13 @@ function getEffectiveSkillRegistryItems() {
   const controlService = getEffectiveControlService();
   if (!controlService?.getSkill) return items;
 
+  const platformKeys = getValidPlatforms();
   return Object.fromEntries(Object.entries(items || {}).map(([rawName, item]) => {
     const name = normalizeRegistryName(rawName);
+    const platforms = { ...(item.platforms || {}) };
     const controlKeys = {};
     let hasControl = false;
-    for (const platform of getValidPlatforms()) {
+    for (const platform of platformKeys) {
       const controlKey = item.controlKey || fallbackSkillControlKey(name, platform, { scope: 'user', projectPath: null });
       const control = controlService.getSkill(controlKey, { scope: 'user' });
       if (!control) continue;
@@ -244,9 +246,9 @@ router.post('/:type/import', async (req, res) => {
     // Import from Claude Code directories
     const result = registryService.importFromClaude(type);
 
-    // Sync imported items back to Claude (they were already there but now managed by cc-tool)
-    // This ensures consistency between registry and actual files
-    if (result.imported > 0) {
+    if (type === 'skills') {
+      registryService.migrateSkillControls?.();
+    } else if (result.imported > 0) {
       for (const name of result.items) {
         const item = registryService.getItem(type, name);
         if (item && item.enabled && item.platforms?.claude) {
@@ -463,8 +465,9 @@ router.post('/:type/sync', async (req, res) => {
       if (!controlService) throw new Error('Effective control service is unavailable');
       const results = [];
       const errors = [];
+      const platformKeys = getValidPlatforms();
       for (const [name, item] of Object.entries(items || {})) {
-        for (const platform of getValidPlatforms()) {
+        for (const platform of platformKeys) {
           if (!item?.platforms?.[platform]) continue;
           try {
             results.push(controlService.setSkillEnabled({

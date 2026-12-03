@@ -153,7 +153,8 @@ function collectSkillFiles(rootDir) {
       } else if (entry.isFile()) {
         files.push({
           relativePath: path.relative(rootDir, sourcePath).replace(/\\/g, '/'),
-          content: fs.readFileSync(sourcePath)
+          content: fs.readFileSync(sourcePath),
+          mode: fs.statSync(sourcePath).mode & 0o777
         });
       }
     }
@@ -217,6 +218,76 @@ class ConfigRegistryService {
     }
   }
 
+  _isDistributionControlEntry(entry) {
+    return Boolean(
+      entry?.projection?.distributionSourceControlKey
+      || entry?.source?.distributedFrom
+    );
+  }
+
+  _sameArtifactContent(left, right) {
+    if (!left || !right || left.state !== 'ready' || right.state !== 'ready') return false;
+    if (left.contentHash && left.contentHash === right.contentHash) return true;
+    if (!right.root || typeof this.artifactStore?.isSameContent !== 'function') return false;
+    try {
+      return this.artifactStore.isSameContent({
+        artifact: left,
+        files: collectSkillFiles(right.root)
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  _removeSkillControlEntry(controlKey) {
+    const controlService = this.controlService;
+    if (!controlService) return false;
+    if (typeof controlService.removeSkill === 'function') {
+      try {
+        return controlService.removeSkill({ controlKey, scope: 'user', projectPath: null }) === true;
+      } catch {
+        return false;
+      }
+    }
+    const store = controlService.store;
+    if (!store || typeof store.read !== 'function' || typeof store.write !== 'function') return false;
+    const scope = { scope: 'user', projectPath: null };
+    try {
+      const manifest = store.read(scope);
+      if (!manifest?.skills || !Object.prototype.hasOwnProperty.call(manifest.skills, controlKey)) {
+        return false;
+      }
+      delete manifest.skills[controlKey];
+      store.write(scope, manifest);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The legacy import copied a native directory into configs and registered a
+   * local control entry, while native discovery registered the original
+   * directory under a native entry. When both describe the same directory and
+   * the same files, the local entry stays canonical because the registry and
+   * API address it by that key. Anything less certain is left untouched.
+   */
+  _removeNativeTwinControl(localEntry, platform, safeName) {
+    if (!localEntry || localEntry.sourceKey !== `local:${platform}:${safeName}`) return false;
+    if (localEntry.targetDirectory !== safeName) return false;
+    if (this._isDistributionControlEntry(localEntry)) return false;
+    const nativeKey = `skill:${platform}:user:user:native:${platform}:${safeName}`;
+    const nativeEntry = this.controlService.getSkill(nativeKey, { scope: 'user' });
+    if (!nativeEntry) return false;
+    if (nativeEntry.sourceKey !== `native:${platform}:${safeName}`) return false;
+    if (nativeEntry.targetDirectory !== safeName) return false;
+    if (this._isDistributionControlEntry(nativeEntry)) return false;
+    if (nativeEntry.projection?.managedLink) return false;
+    if ((localEntry.enabled === true) !== (nativeEntry.enabled === true)) return false;
+    if (!this._sameArtifactContent(localEntry.artifact, nativeEntry.artifact)) return false;
+    return this._removeSkillControlEntry(nativeKey);
+  }
+
   migrateSkillControls() {
     if (!this.controlService) return { migrated: 0, skipped: 0, migrationVersion: 0 };
     const registry = this._readRegistry();
@@ -235,7 +306,9 @@ class ConfigRegistryService {
       for (const platform of platforms.length > 0 ? platforms : ['claude']) {
         const sourceKey = `local:${platform}:${safeName}`;
         const controlKey = `skill:${platform}:user:user:${sourceKey}`;
-        if (this.controlService.getSkill(controlKey, { scope: 'user' })) {
+        const existingLocal = this.controlService.getSkill(controlKey, { scope: 'user' });
+        if (existingLocal) {
+          this._removeNativeTwinControl(existingLocal, platform, safeName);
           skipped++;
           continue;
         }
@@ -312,7 +385,7 @@ class ConfigRegistryService {
           enabled,
           trust: enabled ? 'approved' : (artifactState === 'missing' ? 'needs_review' : 'pending'),
           projection: {
-            mode: 'native-copy',
+            mode: 'native-symlink',
             state: enabled ? 'enabled' : 'disabled',
             sourceKey,
             path: null,
@@ -336,6 +409,7 @@ class ConfigRegistryService {
             console.warn(`[ConfigRegistry] Failed to disable migrated Skill ${safeName}:`, error.message);
           }
         }
+        this._removeNativeTwinControl(registered, platform, safeName);
         migrated++;
       }
     }

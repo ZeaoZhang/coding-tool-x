@@ -8,6 +8,7 @@ const { ControlManifestStore } = require('../services/control-manifest-store');
 const { EffectiveControlService } = require('../services/effective-control-service');
 const { SkillProjectionService } = require('../services/skill-projection-service');
 const { SkillRefreshTaskService } = require('../services/skill-refresh-task-service');
+const { SkillLibraryService } = require('../services/skill-library-service');
 const { PATHS } = require('../../config/paths');
 const { maskToken } = require('../services/oauth-utils');
 const { sendApiError } = require('./validation-errors');
@@ -25,6 +26,7 @@ const skillServices = new Map();
 let routerOptions = {};
 let defaultControlService;
 let defaultRefreshTasks;
+let defaultLibraryService;
 
 function resolvePlatform(rawPlatform) {
   return resolveManagedPlatform(rawPlatform);
@@ -95,6 +97,19 @@ function getRefreshTasks() {
     });
   }
   return defaultRefreshTasks;
+}
+
+function getLibraryService() {
+  if (routerOptions.libraryService) return routerOptions.libraryService;
+  if (!defaultLibraryService) {
+    const controlService = getControlService();
+    if (!controlService) throw new Error('Effective control service is unavailable');
+    defaultLibraryService = new SkillLibraryService({
+      registry: getPlatformContext().registry,
+      controlService
+    });
+  }
+  return defaultLibraryService;
 }
 
 function createRouter(options = {}) {
@@ -212,6 +227,68 @@ router.get('/', async (req, res) => {
   }
 });
 
+/**
+ * 统一 Skill 库与按 CLI 分发
+ * GET /api/skills/library (user scope only)
+ */
+router.get('/library', (req, res) => {
+  try {
+    if (req.query.scope && req.query.scope !== 'user') {
+      return res.status(400).json({
+        success: false,
+        status: 'invalid_request',
+        message: 'Skill library only supports user scope'
+      });
+    }
+    const library = getLibraryService();
+    const snapshot = library.listLibrary();
+    return res.json({
+      success: true,
+      platforms: snapshot.platforms,
+      skills: snapshot.skills
+    });
+  } catch (err) {
+    console.error('[Skills API] Skill library error:', err);
+    return sendApiError(res, err);
+  }
+});
+
+/**
+ * 将库内 Skill 分发到目标 CLI
+ * PUT /api/skills/distribution
+ * Body: { controlKey, platform, enabled }
+ */
+router.put('/distribution', (req, res) => {
+  try {
+    const body = req.body || {};
+    const library = getLibraryService();
+    const result = library.setDistribution({
+      controlKey: body.controlKey,
+      platform: body.platform,
+      enabled: body.enabled
+    });
+    if (result.httpStatus) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        status: result.status,
+        ...(result.message ? { message: result.message } : {})
+      });
+    }
+    return res.json({
+      success: result.success,
+      status: result.status,
+      ...(result.message ? { message: result.message } : {})
+    });
+  } catch (err) {
+    console.error('[Skills API] Skill distribution error:', err);
+    return res.status(500).json({
+      success: false,
+      status: 'projection_failed',
+      message: err?.message || String(err || 'Skill distribution failed')
+    });
+  }
+});
+
 router.post('/refresh', async (req, res) => {
   try {
     const { platform } = getSkillService(req);
@@ -286,6 +363,23 @@ router.put('/trust', async (req, res) => {
     const options = await getScopeOptions(req.body);
     const controlService = getControlService();
     if (!controlService) throw new Error('Effective control service is unavailable');
+    const scope = options.scope || 'user';
+    if (
+      scope === 'user'
+      && typeof controlService.getSkill === 'function'
+      && typeof controlService.getEffectiveSnapshot === 'function'
+    ) {
+      const result = getLibraryService().setTrust({
+        controlKey: req.body.controlKey,
+        trust: req.body.trust,
+        platform
+      });
+      const { httpStatus, ...payload } = result;
+      if (httpStatus) {
+        return res.status(httpStatus).json(payload);
+      }
+      return res.json({ platform, ...payload });
+    }
     const result = controlService.setSkillTrust({
       platform,
       controlKey: req.body.controlKey,

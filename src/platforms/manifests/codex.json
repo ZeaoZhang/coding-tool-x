@@ -45,11 +45,11 @@
   },
   "skillActivation": {
     "user": {
-      "mode": "native-copy",
+      "mode": "native-symlink",
       "format": "codex-skill-v1"
     },
     "project": {
-      "mode": "native-copy",
+      "mode": "native-symlink",
       "format": "codex-skill-v1"
     }
   },

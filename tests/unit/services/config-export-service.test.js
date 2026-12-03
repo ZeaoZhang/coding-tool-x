@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -33,6 +34,33 @@ function stubModules() {
     exports: {
       PATHS: {
         base: testDir,
+        config: path.join(testDir, 'config'),
+        configs: path.join(testDir, 'configs'),
+        configRegistry: path.join(testDir, 'config', 'config-registry.json'),
+        effectiveControlManifest: path.join(testDir, 'config', 'effective-control.json'),
+        skillArtifacts: path.join(testDir, 'artifacts'),
+        skillRefreshTasks: path.join(testDir, 'runtime', 'skill-refresh-tasks.json'),
+        localSkills: {
+          claude: path.join(testDir, 'local', 'claude'),
+          codex: path.join(testDir, 'local', 'codex'),
+          gemini: path.join(testDir, 'local', 'gemini'),
+          opencode: path.join(testDir, 'local', 'opencode'),
+          omp: path.join(testDir, 'local', 'omp')
+        },
+        skillRepos: {
+          claude: path.join(testDir, 'repos', 'skills', 'claude.json'),
+          codex: path.join(testDir, 'repos', 'skills', 'codex.json'),
+          gemini: path.join(testDir, 'repos', 'skills', 'gemini.json'),
+          opencode: path.join(testDir, 'repos', 'skills', 'opencode.json'),
+          omp: path.join(testDir, 'repos', 'skills', 'omp.json')
+        },
+        skillCaches: {
+          claude: path.join(testDir, 'cache', 'skills', 'claude.json'),
+          codex: path.join(testDir, 'cache', 'skills', 'codex.json'),
+          gemini: path.join(testDir, 'cache', 'skills', 'gemini.json'),
+          opencode: path.join(testDir, 'cache', 'skills', 'opencode.json'),
+          omp: path.join(testDir, 'cache', 'skills', 'omp.json')
+        },
         uiConfig: path.join(testDir, 'store', 'ui-config.json'),
         prompts: path.join(testDir, 'store', 'prompts.json'),
         security: path.join(testDir, 'store', 'security.json'),
@@ -52,11 +80,29 @@ function stubModules() {
           omp: path.join(testDir, 'cache', 'plugins', 'omp-market.json')
         }
       },
+      HOME_DIR: testDir,
       NATIVE_PATHS: {
-        claude: { settings: path.join(testDir, '.claude', 'settings.json') },
-        codex: { config: path.join(testDir, '.codex', 'config.toml'), auth: path.join(testDir, '.codex', 'auth.json') },
-        gemini: { env: path.join(testDir, '.gemini', '.env') },
-        opencode: { config: path.join(testDir, '.opencode') },
+        claude: {
+          dir: path.join(testDir, '.claude'),
+          settings: path.join(testDir, '.claude', 'settings.json'),
+          skills: path.join(testDir, '.claude', 'skills')
+        },
+        codex: {
+          dir: path.join(testDir, '.codex'),
+          config: path.join(testDir, '.codex', 'config.toml'),
+          auth: path.join(testDir, '.codex', 'auth.json'),
+          skills: path.join(testDir, '.codex', 'skills')
+        },
+        gemini: {
+          dir: path.join(testDir, '.gemini'),
+          env: path.join(testDir, '.gemini', '.env'),
+          skills: path.join(testDir, '.gemini', 'skills')
+        },
+        opencode: {
+          dir: path.join(testDir, '.opencode'),
+          config: path.join(testDir, '.opencode'),
+          skills: path.join(testDir, '.opencode', 'skills')
+        },
         omp: {
           dir: path.join(testDir, '.omp'),
           settings: path.join(testDir, '.omp', 'config.yml'),
@@ -343,6 +389,27 @@ function stubModules() {
     loaded: true,
     exports: { CommandsService: CommandsServiceStub }
   };
+  require.cache[require.resolve('../../../src/platforms/drivers/omp/config')] = {
+    id: require.resolve('../../../src/platforms/drivers/omp/config'),
+    filename: require.resolve('../../../src/platforms/drivers/omp/config'),
+    loaded: true,
+    exports: {
+      getOmpPaths: () => ({
+        agentDir: path.join(testDir, '.omp'),
+        config: path.join(testDir, '.omp', 'config.yml'),
+        settings: path.join(testDir, '.omp', 'config.yml'),
+        auth: path.join(testDir, '.omp', 'auth.json'),
+        models: path.join(testDir, '.omp', 'models.yml'),
+        modelsYml: path.join(testDir, '.omp', 'models.yml'),
+        skills: path.join(testDir, '.omp', 'skills'),
+        prompts: path.join(testDir, '.omp', 'prompts'),
+        commands: path.join(testDir, '.omp', 'commands'),
+        extensions: path.join(testDir, '.omp', 'extensions'),
+        themes: path.join(testDir, '.omp', 'themes'),
+        packages: path.join(testDir, '.omp', 'packages')
+      })
+    }
+  };
   require.cache[require.resolve('../../../src/server/services/skill-service')] = {
     id: require.resolve('../../../src/server/services/skill-service'),
     filename: require.resolve('../../../src/server/services/skill-service'),
@@ -531,6 +598,11 @@ afterEach(() => {
     '../../../src/platforms/agents-service',
     '../../../src/platforms/commands-service',
     '../../../src/server/services/skill-service',
+    '../../../src/server/services/skill-artifact-store',
+    '../../../src/server/services/skill-projection-service',
+    '../../../src/server/services/skill-library-service',
+    '../../../src/server/services/effective-control-service',
+    '../../../src/server/services/control-manifest-store',
     '../../../src/server/services/plugins-service',
     '../../../src/server/services/workspace-service',
     '../../../src/server/services/favorites',
@@ -540,6 +612,7 @@ afterEach(() => {
     '../../../src/config/loader',
     '../../../src/config/paths',
     '../../../src/platforms/notification-hooks',
+    '../../../src/platforms/drivers/omp/config',
     '../../../src/platforms/drivers/opencode/native-config-implementation',
     'adm-zip'
   ].forEach((mod) => {
@@ -926,4 +999,535 @@ describe('config-export-service import flows', () => {
     expect(fs.readdirSync(installDir).filter(name => name.startsWith('.import-'))).toEqual([]);
     expect(fs.existsSync(path.join(installDir, 'escape.md'))).toBe(false);
   });
+});
+
+describe('config-export-service managed Skill backups', () => {
+  const MODULE_PATHS = [
+    '../../../src/server/services/config-export-service',
+    '../../../src/server/services/skill-service',
+    '../../../src/server/services/skill-artifact-store',
+    '../../../src/server/services/skill-projection-service',
+    '../../../src/server/services/skill-library-service',
+    '../../../src/server/services/effective-control-service',
+    '../../../src/server/services/control-manifest-store'
+  ];
+
+  function loadRealModules() {
+    for (const modulePath of MODULE_PATHS) {
+      try {
+        delete require.cache[require.resolve(modulePath)];
+      } catch (_) {}
+    }
+    return {
+      service: require('../../../src/server/services/config-export-service'),
+      SkillService: require('../../../src/server/services/skill-service').SkillService,
+      SkillLibraryService: require('../../../src/server/services/skill-library-service').SkillLibraryService,
+      getPlatformContext: require('../../../src/server/platform-context').getPlatformContext
+    };
+  }
+
+  function seedDistributedSkill({ SkillService, SkillLibraryService, getPlatformContext }) {
+    const claudeService = new SkillService('claude');
+    const files = [{
+      relativePath: 'SKILL.md',
+      content: Buffer.from('---\nname: "Demo"\n---\nBody')
+    }];
+    const published = claudeService.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey: 'test:claude:demo',
+      files,
+      format: 'claude-skill-v1',
+      metadata: { name: 'Demo', targetDirectory: 'demo' }
+    });
+    const registered = claudeService.controlService.registerSkill({
+      kind: 'skill',
+      platform: 'claude',
+      scope: 'user',
+      projectPath: null,
+      sourceKey: 'test:claude:demo',
+      source: { kind: 'local', repoId: null, fullDirectory: 'demo' },
+      artifact: {
+        root: published.root,
+        state: 'ready',
+        contentHash: published.contentHash,
+        format: 'claude-skill-v1',
+        fetchedAt: published.fetchedAt
+      },
+      targetDirectory: 'demo',
+      cached: true,
+      enabled: false,
+      trust: 'approved',
+      projection: {
+        mode: 'native-symlink',
+        sourceKey: 'test:claude:demo',
+        path: null,
+        state: 'disabled',
+        updatedAt: null
+      },
+      managed: true,
+      name: 'Demo',
+      description: '',
+      fullDirectory: 'demo',
+      isLocal: true,
+      lastError: null
+    });
+    const enabled = claudeService.controlService.setSkillEnabled({
+      platform: 'claude',
+      controlKey: registered.controlKey,
+      scope: 'user',
+      projectPath: null,
+      enabled: true
+    });
+    if (enabled?.enabled !== true) {
+      throw new Error(`Failed to enable seed Skill: ${enabled?.status || 'unknown'}`);
+    }
+
+    const library = new SkillLibraryService({
+      registry: getPlatformContext().registry,
+      controlService: claudeService.controlService
+    });
+    const distribution = library.setDistribution({
+      controlKey: registered.controlKey,
+      platform: 'codex',
+      enabled: true
+    });
+    if (!distribution?.success) {
+      throw new Error(`Failed to distribute seed Skill: ${distribution?.status || 'unknown'}`);
+    }
+
+    return { published, registered, distribution };
+  }
+
+  function backupContentHash(files) {
+    const hash = crypto.createHash('sha256');
+    const normalized = files
+      .map(file => ({
+        path: path.normalize(file.path),
+        content: file.encoding === 'base64'
+          ? Buffer.from(String(file.content || ''), 'base64')
+          : Buffer.from(String(file.content || ''), file.encoding || 'utf8')
+      }))
+      .sort((left, right) => left.path.localeCompare(right.path));
+    for (const file of normalized) {
+      hash.update(file.path);
+      hash.update('\0');
+      hash.update(file.content);
+      hash.update('\0');
+    }
+    return hash.digest('hex');
+  }
+
+  function findSkillRoots(root) {
+    const result = [];
+    if (!fs.existsSync(root)) return result;
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const child = path.join(root, entry.name);
+      if (!entry.isDirectory()) continue;
+      if (fs.existsSync(path.join(child, 'SKILL.md'))) result.push(child);
+      result.push(...findSkillRoots(child));
+    }
+    return result;
+  }
+
+  test('exports distributed Skills by owned control records and restores one shared central version', async () => {
+    const modules = loadRealModules();
+    const { published } = seedDistributedSkill(modules);
+
+    const foreignDir = path.join(testDir, 'foreign-skill');
+    fs.mkdirSync(foreignDir, { recursive: true });
+    fs.writeFileSync(path.join(foreignDir, 'SKILL.md'), 'FOREIGN_CONTENT', 'utf8');
+    fs.mkdirSync(path.join(testDir, '.claude', 'skills'), { recursive: true });
+    const foreignLink = path.join(testDir, '.claude', 'skills', 'foreign');
+    fs.symlinkSync(foreignDir, foreignLink);
+
+    const exported = modules.service.exportAllConfigs();
+    expect(exported.success).toBe(true);
+
+    const claudeSkills = exported.data.data.skillsByPlatform.claude;
+    const demo = claudeSkills.find(skill => skill.directory === 'demo');
+    expect(demo).toMatchObject({
+      managed: true,
+      trust: 'approved',
+      artifact: {
+        sourceKey: 'test:claude:demo',
+        format: 'claude-skill-v1',
+        state: 'ready'
+      }
+    });
+    expect(demo.artifact.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(demo.files.some(file => file.path === 'SKILL.md')).toBe(true);
+    expect(demo.links).toEqual(expect.arrayContaining([
+      expect.objectContaining({ platform: 'codex', directory: 'demo', enabled: true })
+    ]));
+    expect(claudeSkills.some(skill => skill.directory === 'foreign')).toBe(false);
+    expect(JSON.stringify(exported)).not.toContain('FOREIGN_CONTENT');
+
+    const claudeTarget = path.join(testDir, '.claude', 'skills', 'demo');
+    const codexTarget = path.join(testDir, '.codex', 'skills', 'demo');
+    expect(fs.readlinkSync(claudeTarget)).toBe(published.root);
+    expect(fs.readlinkSync(codexTarget)).toBe(published.root);
+
+    // Clean restore: remove only the managed links/artifacts and the control manifest.
+    fs.unlinkSync(claudeTarget);
+    fs.unlinkSync(codexTarget);
+    fs.rmSync(path.join(testDir, 'artifacts'), { recursive: true, force: true });
+    fs.rmSync(path.join(testDir, 'config', 'effective-control.json'), { force: true });
+
+    const imported = await modules.service.importConfigs(exported.data, { overwrite: false });
+    expect(imported.success).toBe(true);
+    expect(imported.results.skills.success).toBeGreaterThanOrEqual(1);
+
+    expect(fs.lstatSync(claudeTarget).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(codexTarget).isSymbolicLink()).toBe(true);
+    const centralRoot = fs.readlinkSync(claudeTarget);
+    expect(fs.readlinkSync(codexTarget)).toBe(centralRoot);
+    expect(findSkillRoots(path.join(testDir, 'artifacts'))).toEqual([centralRoot]);
+
+    // Foreign links and their content are preserved untouched.
+    expect(fs.lstatSync(foreignLink).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(foreignLink, 'SKILL.md'), 'utf8')).toBe('FOREIGN_CONTENT');
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(testDir, 'config', 'effective-control.json'), 'utf8'));
+    const entries = Object.values(manifest.skills || {});
+    const source = entries.find(entry => entry.sourceKey === 'test:claude:demo');
+    expect(source).toBeTruthy();
+    expect(source.trust).toBe('approved');
+    expect(source.projection.managedLink.artifactRoot).toBe(centralRoot);
+    const distribution = entries.find(entry => (
+      entry.projection?.distributionSourceControlKey === source.controlKey
+    ));
+    expect(distribution).toBeTruthy();
+    expect(distribution.enabled).toBe(true);
+    expect(distribution.artifact.root).toBe(centralRoot);
+  });
+
+  test('restores a tampered managed Skill artifact without auto-approving or linking it', async () => {
+    const modules = loadRealModules();
+    const content = Buffer.from('---\nname: "Tampered"\n---\nChanged');
+    const backupFiles = [{
+      path: 'SKILL.md',
+      encoding: 'base64',
+      content: content.toString('base64')
+    }];
+
+    const result = await modules.service.importConfigs({
+      version: '1.4.0',
+      data: {
+        skillsByPlatform: {
+          claude: [{
+            platform: 'claude',
+            directory: 'tampered',
+            name: 'Tampered',
+            scope: 'user',
+            managed: true,
+            backupVersion: 2,
+            trust: 'approved',
+            enabled: true,
+            source: { kind: 'local', fullDirectory: 'tampered' },
+            artifact: {
+              sourceKey: 'test:claude:tampered',
+              format: 'claude-skill-v1',
+              contentHash: '0'.repeat(64),
+              state: 'ready'
+            },
+            files: backupFiles,
+            links: [{ platform: 'claude', directory: 'tampered', trust: 'approved', enabled: true, source: true }]
+          }]
+        }
+      }
+    }, { overwrite: false });
+
+    expect(result.success).toBe(true);
+    const target = path.join(testDir, '.claude', 'skills', 'tampered');
+    expect(fs.lstatSync(target, { throwIfNoEntry: false })).toBeUndefined();
+    expect(findSkillRoots(path.join(testDir, 'artifacts'))).toHaveLength(1);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(testDir, 'config', 'effective-control.json'), 'utf8'));
+    const source = Object.values(manifest.skills || {}).find(entry => entry.sourceKey === 'test:claude:tampered');
+    expect(source).toBeTruthy();
+    expect(source.trust).toBe('needs_review');
+    expect(source.enabled).toBe(false);
+  });
+
+  test('preserves an existing real Skill directory and still imports legacy backups', async () => {
+    const modules = loadRealModules();
+    const target = path.join(testDir, '.claude', 'skills', 'demo');
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'keep.txt'), 'keep me', 'utf8');
+    fs.writeFileSync(path.join(target, 'SKILL.md'), 'original', 'utf8');
+
+    const files = [{
+      path: 'SKILL.md',
+      encoding: 'base64',
+      content: Buffer.from('---\nname: "Demo"\n---\nRestored').toString('base64')
+    }];
+    const item = {
+      platform: 'claude',
+      directory: 'demo',
+      name: 'Demo',
+      scope: 'user',
+      managed: true,
+      backupVersion: 2,
+      nativeDirectory: true,
+      trust: 'approved',
+      enabled: true,
+      source: { kind: 'native', fullDirectory: 'demo' },
+      artifact: {
+        sourceKey: 'native:claude:demo',
+        format: null,
+        contentHash: backupContentHash(files),
+        state: 'ready'
+      },
+      files
+    };
+    const legacyFiles = [{
+      path: 'SKILL.md',
+      encoding: 'base64',
+      content: Buffer.from('---\nname: "Legacy"\n---\nLegacy body').toString('base64')
+    }];
+
+    const result = await modules.service.importConfigs({
+      version: '1.4.0',
+      data: {
+        skillsByPlatform: {
+          claude: [
+            item,
+            { platform: 'claude', directory: 'legacy', name: 'Legacy', files: legacyFiles }
+          ]
+        }
+      }
+    }, { overwrite: true });
+
+    expect(result.success).toBe(true);
+    expect(fs.lstatSync(target).isDirectory()).toBe(true);
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(path.join(target, 'keep.txt'), 'utf8')).toBe('keep me');
+    expect(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toContain('Restored');
+
+    const legacyTarget = path.join(testDir, '.claude', 'skills', 'legacy');
+    expect(fs.lstatSync(legacyTarget).isDirectory()).toBe(true);
+    expect(fs.readFileSync(path.join(legacyTarget, 'SKILL.md'), 'utf8')).toContain('Legacy body');
+  });
+  test('persists and restores stale links pinned to their original artifact version', async () => {
+    const modules = loadRealModules();
+    const { published, registered } = seedDistributedSkill(modules);
+    const claudeService = new modules.SkillService('claude');
+    const v2Files = [{
+      relativePath: 'SKILL.md',
+      content: Buffer.from('---\nname: "Demo"\n---\nVersion two')
+    }];
+    const v2 = claudeService.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey: 'test:claude:demo',
+      files: v2Files,
+      format: 'claude-skill-v1',
+      metadata: { name: 'Demo', targetDirectory: 'demo' }
+    });
+    const current = claudeService.controlService.getSkill(registered.controlKey, { scope: 'user' });
+    claudeService.controlService.registerSkill({
+      ...current,
+      artifact: {
+        ...current.artifact,
+        root: v2.root,
+        contentHash: v2.contentHash,
+        format: 'claude-skill-v1',
+        fetchedAt: v2.fetchedAt
+      }
+    });
+
+    const exported = modules.service.exportAllConfigs();
+    const demo = exported.data.data.skillsByPlatform.claude.find(skill => skill.directory === 'demo');
+    expect(demo.artifactVersions).toHaveLength(1);
+    expect(demo.links.every(link => link.artifactKey === `version:${demo.artifactVersions[0].contentHash}`)).toBe(true);
+    expect(demo.artifactVersions[0].contentHash).not.toBe(demo.artifact.contentHash);
+
+    const claudeTarget = path.join(testDir, '.claude', 'skills', 'demo');
+    const codexTarget = path.join(testDir, '.codex', 'skills', 'demo');
+    fs.unlinkSync(claudeTarget);
+    fs.unlinkSync(codexTarget);
+    fs.rmSync(path.join(testDir, 'artifacts'), { recursive: true, force: true });
+    fs.rmSync(path.join(testDir, 'config', 'effective-control.json'), { force: true });
+
+    const imported = await modules.service.importConfigs(exported.data, { overwrite: false });
+    expect(imported.success).toBe(true);
+
+    const claudeRoot = fs.readlinkSync(claudeTarget);
+    const codexRoot = fs.readlinkSync(codexTarget);
+    expect(claudeRoot).toBe(codexRoot);
+    expect(claudeRoot).toBe(published.root);
+    expect(claudeRoot).not.toBe(v2.root);
+    expect(fs.readFileSync(path.join(claudeTarget, 'SKILL.md'), 'utf8')).toContain('Body');
+    expect(fs.readFileSync(path.join(codexTarget, 'SKILL.md'), 'utf8')).not.toContain('Version two');
+    expect(findSkillRoots(path.join(testDir, 'artifacts'))).toHaveLength(2);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(testDir, 'config', 'effective-control.json'), 'utf8'));
+    const entries = Object.values(manifest.skills || {});
+    const source = entries.find(entry => (
+      entry.sourceKey === 'test:claude:demo'
+      && !entry.projection?.distributionSourceControlKey
+    ));
+    expect(source.trust).toBe('approved');
+    expect(source.artifact.root).not.toBe(claudeRoot);
+    const distribution = entries.find(entry => (
+      entry.platform === 'codex'
+      && entry.projection?.distributionSourceControlKey === source.controlKey
+    ));
+    expect(distribution).toBeTruthy();
+    expect(distribution.artifact.root).toBe(codexRoot);
+  });
+
+  test('never synthesizes a receipt or adopts an untracked link that points at the restored artifact', async () => {
+    const modules = loadRealModules();
+    const { published, registered } = seedDistributedSkill(modules);
+    const exported = modules.service.exportAllConfigs();
+
+    const codexTarget = path.join(testDir, '.codex', 'skills', 'demo');
+    fs.unlinkSync(codexTarget);
+    fs.rmSync(path.join(testDir, 'config', 'effective-control.json'), { force: true });
+    fs.symlinkSync(published.root, codexTarget);
+
+    const imported = await modules.service.importConfigs(exported.data, { overwrite: false });
+    expect(imported.success).toBe(true);
+    expect(imported.results.skills.skipped).toBeGreaterThanOrEqual(1);
+    expect(fs.lstatSync(codexTarget).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(codexTarget)).toBe(published.root);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(testDir, 'config', 'effective-control.json'), 'utf8'));
+    const entries = Object.values(manifest.skills || {});
+    const source = entries.find(entry => entry.sourceKey === 'test:claude:demo');
+    expect(source).toBeTruthy();
+    const adopted = entries.find(entry => (
+      entry.platform === 'codex'
+      && entry.projection?.distributionSourceControlKey === source.controlKey
+    ));
+    expect(adopted).toBeUndefined();
+  });
+
+  test('does not classify an unrelated real target directory as the Skill source', async () => {
+    const modules = loadRealModules();
+    const claudeService = new modules.SkillService('claude');
+    const published = claudeService.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey: 'test:claude:unrelated',
+      files: [{ relativePath: 'SKILL.md', content: Buffer.from('Managed artifact') }],
+      format: 'claude-skill-v1',
+      metadata: { name: 'Unrelated', targetDirectory: 'demo' }
+    });
+    claudeService.controlService.registerSkill({
+      kind: 'skill',
+      platform: 'claude',
+      scope: 'user',
+      projectPath: null,
+      sourceKey: 'test:claude:unrelated',
+      source: { kind: 'local', repoId: null, fullDirectory: 'demo' },
+      artifact: {
+        root: published.root,
+        state: 'ready',
+        contentHash: published.contentHash,
+        format: 'claude-skill-v1',
+        fetchedAt: published.fetchedAt
+      },
+      targetDirectory: 'demo',
+      cached: true,
+      enabled: false,
+      trust: 'approved',
+      projection: {
+        mode: 'native-symlink',
+        sourceKey: 'test:claude:unrelated',
+        path: null,
+        state: 'disabled',
+        updatedAt: null
+      },
+      managed: true,
+      name: 'Unrelated',
+      description: '',
+      fullDirectory: 'demo',
+      isLocal: true,
+      lastError: null
+    });
+    const target = path.join(testDir, '.claude', 'skills', 'demo');
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'SKILL.md'), 'Unrelated real directory', 'utf8');
+    fs.writeFileSync(path.join(target, 'keep.txt'), 'keep me', 'utf8');
+
+    const exported = modules.service.exportAllConfigs();
+    const item = exported.data.data.skillsByPlatform.claude.find(skill => skill.directory === 'demo');
+    expect(item).toBeTruthy();
+    expect(item.nativeDirectory).toBe(false);
+    expect(item.links).toBeUndefined();
+
+    fs.rmSync(path.join(testDir, 'artifacts'), { recursive: true, force: true });
+    fs.rmSync(path.join(testDir, 'config', 'effective-control.json'), { force: true });
+
+    const imported = await modules.service.importConfigs(exported.data, { overwrite: false });
+    expect(imported.success).toBe(true);
+    expect(fs.lstatSync(target).isDirectory()).toBe(true);
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toBe('Unrelated real directory');
+    expect(fs.readFileSync(path.join(target, 'keep.txt'), 'utf8')).toBe('keep me');
+  });
+
+  test('reports a failed link restore when a pinned artifact version is tampered', async () => {
+    const modules = loadRealModules();
+    const staleFiles = [{
+      path: 'SKILL.md',
+      encoding: 'base64',
+      content: Buffer.from('---\nname: "Stale"\n---\nOld').toString('base64')
+    }];
+    const result = await modules.service.importConfigs({
+      version: '1.4.0',
+      data: {
+        skillsByPlatform: {
+          claude: [{
+            platform: 'claude',
+            directory: 'pinned',
+            name: 'Pinned',
+            scope: 'user',
+            managed: true,
+            backupVersion: 2,
+            trust: 'approved',
+            enabled: true,
+            source: { kind: 'local', fullDirectory: 'pinned' },
+            artifact: {
+              sourceKey: 'test:claude:pinned',
+              format: 'claude-skill-v1',
+              contentHash: backupContentHash([{
+                path: 'SKILL.md',
+                encoding: 'base64',
+                content: Buffer.from('---\nname: "New"\n---\nNew').toString('base64')
+              }]),
+              state: 'ready'
+            },
+            files: [{
+              path: 'SKILL.md',
+              encoding: 'base64',
+              content: Buffer.from('---\nname: "New"\n---\nNew').toString('base64')
+            }],
+            links: [{
+              platform: 'codex',
+              directory: 'pinned',
+              trust: 'approved',
+              enabled: true,
+              source: false,
+              artifactKey: 'version:tampered'
+            }],
+            artifactVersions: [{
+              key: 'version:tampered',
+              sourceKey: 'test:claude:pinned:old',
+              format: 'claude-skill-v1',
+              contentHash: '0'.repeat(64),
+              files: staleFiles
+            }]
+          }]
+        }
+      }
+    }, { overwrite: false });
+
+    expect(result.success).toBe(true);
+    expect(result.results.skills.success).toBe(1);
+    expect(result.results.skills.failed).toBe(1);
+    expect(fs.lstatSync(path.join(testDir, '.codex', 'skills', 'pinned'), { throwIfNoEntry: false })).toBeUndefined();
+  });
+
 });

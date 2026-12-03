@@ -54,25 +54,6 @@ function ensureDir(dirPath) {
 }
 
 /**
- * 递归复制目录
- */
-function copyDirRecursive(src, dest) {
-    ensureDir(dest);
-    const entries = fs.readdirSync(src, { withFileTypes: true });
-
-    for (const entry of entries) {
-        const srcPath = path.join(src, entry.name);
-        const destPath = path.join(dest, entry.name);
-
-        if (entry.isDirectory()) {
-            copyDirRecursive(srcPath, destPath);
-        } else {
-            fs.copyFileSync(srcPath, destPath);
-        }
-    }
-}
-
-/**
  * 配置同步服务类
  */
 class ConfigSyncService {
@@ -349,9 +330,8 @@ class ConfigSyncService {
             const config = CONFIG_TYPES[type];
             if (!config) continue;
 
-            // Skills 只支持全局
-            if (type === 'skills' && target === 'workspace') {
-                preview.errors.push('Skills 不支持同步到工作区级别');
+            if (type === 'skills') {
+                preview.errors.push('请在 Skill 管理中选择目标 CLI');
                 continue;
             }
 
@@ -425,12 +405,11 @@ class ConfigSyncService {
             const config = CONFIG_TYPES[type];
             if (!config) continue;
 
-            // Skills 只支持全局
-            if (type === 'skills' && target === 'workspace') {
+            if (type === 'skills') {
                 result.failed.push({
                     type,
                     name: 'skills',
-                    error: 'Skills 不支持同步到工作区级别'
+                    error: '请在 Skill 管理中选择目标 CLI'
                 });
                 continue;
             }
@@ -455,12 +434,7 @@ class ConfigSyncService {
                     // 确保目标目录存在
                     ensureDir(path.dirname(targetPath));
 
-                    // 执行复制
-                    if (config.isDirectory) {
-                        copyDirRecursive(sourcePath, targetPath);
-                    } else {
-                        fs.copyFileSync(sourcePath, targetPath);
-                    }
+                    fs.copyFileSync(sourcePath, targetPath);
 
                     result.success.push({
                         type,

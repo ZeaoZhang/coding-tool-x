@@ -12,12 +12,19 @@
 - **OpenCode / DSH 模型 Metadata 配置** - 渠道面板新增模型定义编辑器，可为单个模型配置上下文窗口、推理能力/等级与输入类型；OpenCode 写入 `opencode.json` 的 `limit`/`reasoning`/`modalities`，DSH 写入 `settings.yaml` 的 `contextWindow`/`maxTokens`/`reasoningEfforts`/`input`，动态代理与原生配置同步同样保留这些字段。
 - **DSH / OpenCode 模型 Metadata 自动填充** - “自动获取 Metadata”按钮现在同样适用于 DSH 与 OpenCode：从 Models.dev 离线快照按已选模型补齐上下文窗口、最大输出、推理能力与输入类型，保留用户已有定义，且不会触发网络请求或模型探测。
 - **原生路径可配置** - 新增 `~/.cc-tool/config/platform-paths.json` 路径覆盖层；Claude、Codex、Gemini、OpenCode、OMP 及新增 Registry 平台的原生配置、会话状态、渠道、Skills、Plugins 和请求快照均可按平台重定向，未配置时保持原有默认路径，不自动搬迁已有数据。
+- **跨 CLI Skill 分发** - 顶部技能库统一列出用户级 Skill，可分别为各 CLI 创建指向同一中央版本的目录链接。关闭仅解除对应受管链接，原生目录和外部链接保持完整。
 - **配置驱动的平台 Registry** - 新增 Manifest 校验、allowlisted capability driver、`~/.cc-tool/config/platforms.json` 用户扩展和安全的 `GET /api/platforms` 公共目录；符合通用协议的 CLI 可通过受控 Manifest / driver 扩展，但不会自动获得任意平台的完整能力。
 - **Registry-backed CLI / Web UI 路由** - 代理、日志、统计、端口配置、Dashboard 聚合和前端平台元数据改为从 Registry 派生，同时保留旧 CLI/API facade、OMP managed mode 与现有测试 mock seam。
 - **项目级配置控制** - 在项目历史会话页管理原生项目指令、Skills 和 MCP，配置按项目 realpath 隔离并保留用户级配置。
 - **Skill 有效控制面** - Skill 仓库只保存 source reference；手动刷新异步下载仓库中全部 Skill 的完整目录，不保存仓库归档或 tree，并按五个平台的 native format 分开持久化
 - **Skill 缓存与开关** - 所有扫描到的 Skill 默认登记为 `managed=true`；新远端 Skill 默认 `needs_review/disabled`，`enabled` 控制实际 CLI/OMP 加载，关闭只撤销 native projection
 - **配置驱动通知设置** - Hooks capability、可信 hooks/provider adapter 和公开字段 schema 统一从平台注册表发现；设置面板可消费新增平台/provider 描述，无需重复维护前端模板。
+
+### Fixed
+- 重复启用同一 Skill 会保留链接归属记录。来源和目标 CLI 同时启用时，技能库继续显示来源，并可独立关闭各目标。
+- 撤销 Skill 信任会解除已分发的受管链接。无法安全解除时，接口列出失败目标并保留重试所需的记录。
+- 升级会校验旧 Skill 的文件内容和可执行权限，保留可验证的审批状态，并合并能够确认来自同一原生目录的重复登记。
+- 配置备份包含各 CLI 正在使用的受管 Skill 和固定版本。恢复时沿用已校验的内容，并保留目标位置已有的原生目录和外部链接。
 
 ### Changed
 - **会话索引写入与搜索提速** - `session_message` 上 `(source, session_id, ordinal)` 与主键同列的冗余索引已删除（已存在的数据库在下次打开时自动 `DROP`），15 万条消息的建库耗时下降约 17%（实测 8.8–11.7 s → 6.4–7.6 s），索引体积减少约 4.5 MB；FTS 加速搜索不再对同一关键字执行两次 `MATCH`，命中行在单次扫描内收敛后再按会话限流，返回行集、顺序、`matchCount` 和「每会话最多 5 条」均保持不变，同一数据集上搜索中位耗时 318→199 ms。

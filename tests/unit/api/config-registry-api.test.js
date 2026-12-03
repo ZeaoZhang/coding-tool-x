@@ -231,10 +231,11 @@ describe('config-registry api stats and list routes', () => {
 });
 
 describe('config-registry api import and toggle routes', () => {
-  test('imports from claude and syncs imported enabled claude items', async () => {
+  test('imports native Claude skills without writing back to their source', async () => {
     const res = await request(buildApp()).post('/skills/import', {});
 
-    expect(syncManager.syncToPlatform).toHaveBeenCalledWith('claude', 'skills', 'demo-item');
+    expect(res.status).toBe(200);
+    expect(syncManager.syncToPlatform).not.toHaveBeenCalled();
     expect(registryService.importFromClaude).toHaveBeenCalledWith('skills');
   });
 

@@ -25,6 +25,30 @@ function scopeParams(options = {}) {
     ...(options.scope ? { scope: options.scope } : {})
   };
 }
+
+/**
+ * 获取用户级统一技能库。返回所有来源技能及其在各 CLI 平台的分发状态。
+ * 此接口仅读取本地状态，永不触发远程刷新。
+ */
+export async function getSkillLibrary() {
+  const response = await client.get('/skills/library', { params: { scope: 'user' } });
+  return response.data;
+}
+
+/**
+ * 切换某个技能到指定 CLI 平台的分发状态。
+ * @param {string} controlKey - 技能库行标识
+ * @param {string} platform - 目标 CLI 平台
+ * @param {boolean} enabled - 是否分发
+ */
+export async function setSkillDistribution(controlKey, platform, enabled) {
+  const response = await client.put('/skills/distribution', {
+    controlKey,
+    platform,
+    enabled
+  });
+  return response.data;
+}
 /**
  * 获取本地 Skill 列表。此函数永不触发远程刷新。
  */

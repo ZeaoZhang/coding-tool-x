@@ -3,9 +3,9 @@
  * 支持配置模板、频道配置及按平台 Manifest 声明的原生配置快照导出与导入
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 const toml = require('toml');
 const tomlStringify = require('@iarna/toml').stringify;
@@ -100,6 +100,8 @@ function getPlatformPluginPaths(platform, registry = getExportRegistry()) {
 
 
 const CONFIG_VERSION = '1.4.0';
+const SKILL_BACKUP_VERSION = 2;
+const SKILL_BACKUP_TRUST_STATES = new Set(['pending', 'approved', 'blocked', 'needs_review']);
 const SKILL_FILE_ENCODING = 'base64';
 const SKILL_IGNORE_DIRS = new Set(['.git']);
 const SKILL_IGNORE_FILES = new Set(['.DS_Store']);
@@ -1223,31 +1225,375 @@ function exportPluginsSnapshotByPlatform(registry = getExportRegistry()) {
   }, {});
 }
 
-function exportSkillsSnapshot(platform = 'claude', registry = getExportRegistry()) {
-  const skillService = new SkillService(platform, { registry });
-  const installedSkills = skillService.getInstalledSkills();
-  const baseDir = skillService.installDir;
+function normalizeSkillBackupDirectory(value) {
+  if (typeof value !== 'string') return '';
+  const normalized = path.normalize(value.trim());
+  if (!normalized || normalized === '.' || path.isAbsolute(normalized)) return '';
+  if (normalized === '..' || normalized.startsWith(`..${path.sep}`)) return '';
+  return normalized;
+}
 
-  return installedSkills.map((skill) => {
-    const directory = skill.directory;
-    const skillDir = resolveSafePath(baseDir, directory);
-    if (!skillDir || !fs.existsSync(skillDir)) {
+function isPathInsideRoot(root, candidate) {
+  if (!root || !candidate) return false;
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function isRealSkillDirectory(root) {
+  if (typeof root !== 'string' || !root) return false;
+  try {
+    const stat = fs.lstatSync(root);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    const skillFile = path.join(root, 'SKILL.md');
+    const skillStat = fs.lstatSync(skillFile);
+    return skillStat.isFile() && !skillStat.isSymbolicLink();
+  } catch (err) {
+    return false;
+  }
+}
+
+function collectSkillFilesNoFollow(root) {
+  const files = [];
+  const stack = [root];
+
+  while (stack.length > 0) {
+    const currentDir = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (err) {
+      continue;
+    }
+
+    for (const entry of entries) {
+      // Never traverse or dereference a symlink: a foreign link is not part
+      // of the managed Skill's content.
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (SKILL_IGNORE_DIRS.has(entry.name)) continue;
+        stack.push(path.join(currentDir, entry.name));
+      } else if (entry.isFile()) {
+        if (SKILL_IGNORE_FILES.has(entry.name)) continue;
+        const fullPath = path.join(currentDir, entry.name);
+        try {
+          const stat = fs.lstatSync(fullPath);
+          if (!stat.isFile() || stat.isSymbolicLink()) continue;
+          const file = {
+            path: path.relative(root, fullPath),
+            encoding: SKILL_FILE_ENCODING,
+            content: fs.readFileSync(fullPath).toString(SKILL_FILE_ENCODING)
+          };
+          const mode = stat.mode & 0o777;
+          if ((mode & 0o111) !== 0) file.mode = mode;
+          files.push(file);
+        } catch (err) {
+          continue;
+        }
+      }
+    }
+  }
+
+  files.sort((left, right) => left.path.localeCompare(right.path));
+  return files;
+}
+
+function skillBackupFileBuffer(file) {
+  if (!file || typeof file.path !== 'string') return null;
+  if (Buffer.isBuffer(file.content)) return file.content;
+  if (file.content === undefined || file.content === null) return Buffer.alloc(0);
+  if (file.encoding === SKILL_FILE_ENCODING) {
+    return Buffer.from(String(file.content), SKILL_FILE_ENCODING);
+  }
+  return Buffer.from(String(file.content), file.encoding || 'utf8');
+}
+
+function hashSkillBackupFiles(files) {
+  const hash = crypto.createHash('sha256');
+  const normalized = (Array.isArray(files) ? files : [])
+    .map(file => {
+      const relativePath = normalizeSkillBackupDirectory(file?.path);
+      const content = skillBackupFileBuffer(file);
+      return relativePath && content ? { path: relativePath, content } : null;
+    })
+    .filter(Boolean)
+    .sort((left, right) => left.path.localeCompare(right.path));
+
+  for (const file of normalized) {
+    hash.update(file.path);
+    hash.update('\0');
+    hash.update(file.content);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function getSkillLibraryBackupHelpers() {
+  // Lazy require keeps the export service usable without the unified library.
+  // eslint-disable-next-line global-require
+  return require('./skill-library-service');
+}
+
+function isDistributionControlEntry(entry) {
+  if (!entry) return false;
+  const { DISTRIBUTION_MARKER, DISTRIBUTION_SOURCE_MARKER } = getSkillLibraryBackupHelpers();
+  return Boolean(
+    entry.projection?.[DISTRIBUTION_MARKER]
+    || entry.source?.[DISTRIBUTION_SOURCE_MARKER]
+  );
+}
+
+function collectSkillBackupContext(registry = getExportRegistry()) {
+  const platforms = getSkillPlatforms(registry);
+  const services = {};
+  const entriesByPlatform = {};
+
+  for (const platform of platforms) {
+    try {
+      const service = new SkillService(platform, registry ? { registry } : {});
+      const controlService = service.controlService;
+      if (!controlService || typeof controlService.getEffectiveSnapshot !== 'function') continue;
+      const snapshot = controlService.getEffectiveSnapshot({ platform, scope: 'user' });
+      const entries = Array.isArray(snapshot?.skills?.active) ? snapshot.skills.active : [];
+      services[platform] = service;
+      entriesByPlatform[platform] = entries;
+    } catch (err) {
+      console.warn(`[ConfigExport] Failed to read Skill controls for ${platform}:`, err.message);
+    }
+  }
+
+  return { registry, platforms, services, entriesByPlatform };
+}
+
+function expectedManagedSkillTarget(entry, context) {
+  const service = context?.services?.[entry?.platform];
+  const installDir = service?.installDir;
+  const directory = normalizeSkillBackupDirectory(entry?.targetDirectory || entry?.directory);
+  if (!installDir || !directory) return null;
+  return resolveSafePath(installDir, directory);
+}
+
+function ownedManagedSkillLink(entry, target) {
+  if (!entry || !target) return null;
+  if (entry.projection?.mode !== 'native-symlink') return null;
+  const receipt = entry.projection?.managedLink;
+  if (!receipt || typeof receipt.target !== 'string' || typeof receipt.artifactRoot !== 'string') {
+    return null;
+  }
+  if (path.resolve(receipt.target) !== path.resolve(target)) return null;
+  let stat;
+  try {
+    stat = fs.lstatSync(target);
+  } catch (err) {
+    return null;
+  }
+  if (!stat.isSymbolicLink()) return null;
+  try {
+    const linked = fs.readlinkSync(target);
+    // Only a direct match counts; never trust an indirect chain or a foreign link.
+    if (path.resolve(path.dirname(target), linked) !== path.resolve(receipt.artifactRoot)) {
       return null;
     }
-    return {
+  } catch (err) {
+    return null;
+  }
+  return {
+    target,
+    artifactRoot: path.resolve(receipt.artifactRoot)
+  };
+}
+
+function readOwnedManagedSkillLink(entry, context) {
+  const target = expectedManagedSkillTarget(entry, context);
+  if (!target) return null;
+  const link = ownedManagedSkillLink(entry, target);
+  if (!link || !isRealSkillDirectory(link.artifactRoot)) return null;
+  return link;
+}
+
+function collectManagedSkillBackupLinks(entry, context) {
+  if (!entry || !entry.controlKey) {
+    return { links: [], artifactVersions: [] };
+  }
+  const sourceArtifactRoot = entry.artifact?.root;
+  const directory = normalizeSkillBackupDirectory(entry.targetDirectory || entry.directory);
+  const links = [];
+  const versions = new Map();
+  const seen = new Set();
+
+  const addLink = (candidate, { source }) => {
+    if (!candidate || candidate.enabled !== true) return;
+    const targetDirectory = normalizeSkillBackupDirectory(candidate.targetDirectory || candidate.directory);
+    if (!targetDirectory) return;
+    const key = `${candidate.platform}\0${targetDirectory}`;
+    if (seen.has(key)) return;
+    const owned = readOwnedManagedSkillLink(candidate, context);
+    if (!owned) return;
+
+    let artifactKey = 'current';
+    if (!sourceArtifactRoot || owned.artifactRoot !== path.resolve(sourceArtifactRoot)) {
+      // A stale target can still be a physically owned link to an earlier
+      // approved version. Persist that version once and pin the link to it.
+      const versionFiles = collectSkillFilesNoFollow(owned.artifactRoot);
+      if (versionFiles.length === 0) return;
+      const contentHash = hashSkillBackupFiles(versionFiles);
+      artifactKey = `version:${contentHash}`;
+      if (!versions.has(artifactKey)) {
+        versions.set(artifactKey, {
+          key: artifactKey,
+          sourceKey: candidate.sourceKey || entry.sourceKey || null,
+          format: candidate.artifact?.format || entry.artifact?.format || null,
+          contentHash,
+          files: versionFiles
+        });
+      }
+    }
+
+    links.push({
+      platform: candidate.platform,
+      directory: targetDirectory,
+      trust: SKILL_BACKUP_TRUST_STATES.has(candidate.trust) ? candidate.trust : 'pending',
+      enabled: true,
+      source: Boolean(source),
+      artifactKey
+    });
+    seen.add(key);
+  };
+
+  addLink(entry, { source: true });
+
+  const { DISTRIBUTION_MARKER, DISTRIBUTION_SOURCE_MARKER } = getSkillLibraryBackupHelpers();
+  for (const platform of context?.platforms || getSkillPlatforms()) {
+    for (const targetEntry of context?.entriesByPlatform?.[platform] || []) {
+      const sourceControlKey = targetEntry?.projection?.[DISTRIBUTION_MARKER]
+        || targetEntry?.source?.[DISTRIBUTION_SOURCE_MARKER];
+      if (sourceControlKey !== entry.controlKey) continue;
+      addLink(targetEntry, { source: false });
+    }
+  }
+
+  return {
+    links,
+    artifactVersions: [...versions.values()].sort((left, right) => left.key.localeCompare(right.key))
+  };
+}
+
+function buildManagedSkillBackupItem(entry, platform, context) {
+  if (!entry || entry.kind !== 'skill') return null;
+  if ((entry.scope || 'user') !== 'user') return null;
+  if (entry.managed === false) return null;
+  if (entry.artifact?.state && entry.artifact.state !== 'ready') return null;
+
+  const directory = normalizeSkillBackupDirectory(entry.targetDirectory || entry.directory);
+  const artifactRoot = entry.artifact?.root;
+  if (!directory || !isRealSkillDirectory(artifactRoot)) return null;
+
+  const files = collectSkillFilesNoFollow(artifactRoot);
+  if (files.length === 0) return null;
+
+  const { links, artifactVersions } = collectManagedSkillBackupLinks(entry, context);
+  const sourceKey = String(entry.sourceKey || `config-export:${platform}:${directory}`);
+  const expectedTarget = expectedManagedSkillTarget(entry, context);
+  const hasOwnLink = links.some(link => link.source === true);
+  const sourceHash = hashSkillBackupFiles(files);
+  const targetFiles = expectedTarget && isRealSkillDirectory(expectedTarget)
+    ? collectSkillFilesNoFollow(expectedTarget)
+    : [];
+  const targetMatchesSource = Boolean(
+    targetFiles.length > 0
+    && hashSkillBackupFiles(targetFiles) === sourceHash
+  );
+  const targetIsSamePath = Boolean(
+    expectedTarget
+    && artifactRoot
+    && path.resolve(expectedTarget) === path.resolve(artifactRoot)
+  );
+  // Only an actual copy of this managed Skill may be restored as a real
+  // directory. An unrelated directory that merely occupies the target name is
+  // a conflict, not the source of this Skill.
+  const nativeDirectory = Boolean(
+    !hasOwnLink
+    && expectedTarget
+    && (targetIsSamePath || targetMatchesSource)
+  );
+
+  return {
+    platform,
+    directory,
+    name: entry.name || directory,
+    description: entry.description || '',
+    scope: 'user',
+    managed: true,
+    backupVersion: SKILL_BACKUP_VERSION,
+    trust: SKILL_BACKUP_TRUST_STATES.has(entry.trust) ? entry.trust : 'pending',
+    enabled: entry.enabled === true,
+    nativeDirectory,
+    source: {
+      kind: entry.source?.kind || null,
+      repoId: entry.source?.repoId || null,
+      fullDirectory: entry.source?.fullDirectory || directory
+    },
+    artifact: {
+      sourceKey,
+      format: entry.artifact?.format || null,
+      contentHash: sourceHash,
+      state: 'ready'
+    },
+    files,
+    ...(links.length > 0 ? { links } : {}),
+    ...(artifactVersions.length > 0 ? { artifactVersions } : {})
+  };
+}
+
+function exportSkillsSnapshot(platform = 'claude', context = null) {
+  const skillService = context?.services?.[platform]
+    || new SkillService(platform, context?.registry ? { registry: context.registry } : {});
+  const baseDir = skillService.installDir;
+  const result = [];
+  const seenDirectories = new Set();
+
+  // Managed records are the source of truth for artifact-backed and
+  // symlink-distributed Skills. Read them first so a linked Skill survives the
+  // backup even though native directory scans skip symlinks.
+  for (const entry of context?.entriesByPlatform?.[platform] || []) {
+    if (isDistributionControlEntry(entry)) continue;
+    const item = buildManagedSkillBackupItem(entry, platform, context);
+    if (!item || seenDirectories.has(item.directory)) continue;
+    result.push(item);
+    seenDirectories.add(item.directory);
+  }
+
+  // Keep exporting unmanaged native directories that are not represented by a
+  // control record (legacy installs, manually installed Skills).
+  const installedSkills = skillService.getInstalledSkills();
+  for (const skill of installedSkills) {
+    const directory = normalizeSkillBackupDirectory(skill.directory);
+    if (!directory || seenDirectories.has(directory)) continue;
+    const skillDir = resolveSafePath(baseDir, directory);
+    if (!skillDir || !isRealSkillDirectory(skillDir)) continue;
+    result.push({
       platform,
       directory,
       name: skill.name || directory,
       description: skill.description || '',
       files: collectSkillFiles(skillDir)
-    };
-  }).filter(Boolean);
+    });
+    seenDirectories.add(directory);
+  }
+
+  return result;
 }
 
 function exportSkillsSnapshotByPlatform(registry = getExportRegistry()) {
+  let context = null;
+  try {
+    context = collectSkillBackupContext(registry);
+  } catch (err) {
+    console.warn('[ConfigExport] Failed to read managed Skill controls:', err.message);
+  }
+
   return getSkillPlatforms(registry).reduce((result, platform) => {
     try {
-      result[platform] = exportSkillsSnapshot(platform, registry);
+      result[platform] = exportSkillsSnapshot(platform, context);
     } catch (err) {
       console.warn(`[ConfigExport] Failed to export skills for ${platform}:`, err.message);
       result[platform] = [];
@@ -1964,6 +2310,834 @@ function exportAllConfigsZip() {
   };
 }
 
+function isManagedSkillBackupItem(item) {
+  return Boolean(item)
+    && item.managed === true
+    && item.artifact
+    && typeof item.artifact === 'object';
+}
+
+function decodeSkillBackupFiles(item) {
+  const rawFiles = Array.isArray(item?.files) ? item.files : [];
+  const files = [];
+
+  for (const rawFile of rawFiles) {
+    if (!rawFile || rawFile.type === 'symlink' || rawFile.symlink || rawFile.linkTarget) {
+      return null;
+    }
+    const relativePath = normalizeSkillBackupDirectory(rawFile.path);
+    const content = skillBackupFileBuffer(rawFile);
+    if (!relativePath || !content) return null;
+    files.push({
+      relativePath,
+      content,
+      mode: Number.isInteger(rawFile.mode) ? rawFile.mode & 0o777 : null
+    });
+  }
+
+  return files;
+}
+
+function pathHasSymlinkComponent(baseDir, targetPath) {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!isPathInsideRoot(resolvedBase, resolvedTarget)) return true;
+  let current = resolvedBase;
+  const relative = path.relative(resolvedBase, resolvedTarget);
+  for (const segment of relative ? relative.split(path.sep) : []) {
+    current = path.join(current, segment);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return true;
+    } catch (err) {
+      if (err.code !== 'ENOENT') return true;
+    }
+  }
+  return false;
+}
+
+function writeStagedSkillFiles(baseDir, stagedDir, files) {
+  ensureDir(stagedDir);
+  if (pathHasSymlinkComponent(baseDir, stagedDir)) return false;
+  for (const file of files) {
+    const filePath = resolveSafePath(stagedDir, file.relativePath);
+    if (!filePath) return false;
+    const parent = path.dirname(filePath);
+    ensureDir(parent);
+    if (pathHasSymlinkComponent(stagedDir, parent)) return false;
+    try {
+      fs.writeFileSync(filePath, file.content);
+      if (file.mode !== null && typeof fs.chmodSync === 'function') {
+        fs.chmodSync(filePath, file.mode);
+      }
+    } catch (err) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function cleanupTempPath(tempPath) {
+  try {
+    fs.rmSync(tempPath, { recursive: true, force: true });
+  } catch (err) {
+    // Best effort cleanup; the staged path is unique per import.
+  }
+}
+
+function writeSkillBackupFiles(baseDir, directory, files, { overwrite = true, preserveExistingDirectory = false } = {}) {
+  const targetDir = resolveSafePath(baseDir, directory);
+  if (!targetDir) return 'failed';
+  if (pathHasSymlinkComponent(baseDir, targetDir)) return 'failed';
+
+  let existingStat = null;
+  if (fs.existsSync(targetDir)) {
+    try {
+      existingStat = fs.lstatSync(targetDir);
+    } catch (err) {
+      return 'failed';
+    }
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) return 'skipped';
+    if (!overwrite) return 'skipped';
+  }
+
+  if (existingStat && preserveExistingDirectory) {
+    // A real native directory is preserved as a directory: merge the backup
+    // files into it without discarding unrelated content. Each file is written
+    // through a sibling temporary file so a failed write cannot truncate the
+    // installed copy.
+    for (const file of files) {
+      const filePath = resolveSafePath(targetDir, file.relativePath);
+      if (!filePath) return 'failed';
+      const parent = path.dirname(filePath);
+      if (pathHasSymlinkComponent(targetDir, parent)) return 'failed';
+      const tempFile = path.join(parent, `.write-${process.pid}-${crypto.randomUUID()}`);
+      try {
+        ensureDir(parent);
+        if (pathHasSymlinkComponent(targetDir, parent)) return 'failed';
+        if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) return 'failed';
+        fs.writeFileSync(tempFile, file.content);
+        if (file.mode !== null && typeof fs.chmodSync === 'function') {
+          fs.chmodSync(tempFile, file.mode);
+        }
+        if (pathHasSymlinkComponent(targetDir, parent)) {
+          cleanupTempPath(tempFile);
+          return 'failed';
+        }
+        fs.renameSync(tempFile, filePath);
+      } catch (err) {
+        cleanupTempPath(tempFile);
+        return 'failed';
+      }
+    }
+    return 'success';
+  }
+
+  // Replace (or create) the whole directory atomically: stage the complete tree
+  // first, then swap it in with rollback. A malformed archive or a failed write
+  // must never destroy the installation that is already on disk.
+  const stagingDir = path.join(baseDir, `.import-${process.pid}-${crypto.randomUUID()}`);
+  let staged = false;
+  try {
+    staged = writeStagedSkillFiles(baseDir, stagingDir, files);
+  } catch (err) {
+    staged = false;
+  }
+  if (!staged) {
+    cleanupTempPath(stagingDir);
+    return 'failed';
+  }
+
+  try {
+    ensureDir(path.dirname(targetDir));
+    if (fs.existsSync(targetDir)) {
+      const backupDir = `${targetDir}.import-backup-${crypto.randomUUID()}`;
+      fs.renameSync(targetDir, backupDir);
+      try {
+        fs.renameSync(stagingDir, targetDir);
+      } catch (err) {
+        try {
+          fs.renameSync(backupDir, targetDir);
+        } catch (restoreErr) {
+          // Keep the original directory on disk for manual recovery.
+        }
+        throw err;
+      }
+      cleanupTempPath(backupDir);
+    } else {
+      fs.renameSync(stagingDir, targetDir);
+    }
+  } catch (err) {
+    cleanupTempPath(stagingDir);
+    return 'failed';
+  }
+  return 'success';
+}
+
+function restoredSkillTrust(item) {
+  const expectedHash = item?.artifact?.contentHash;
+  const actualHash = hashSkillBackupFiles(item?.files);
+  const verified = typeof expectedHash === 'string'
+    && expectedHash.length > 0
+    && expectedHash === actualHash;
+  const requested = SKILL_BACKUP_TRUST_STATES.has(item?.trust) ? item.trust : 'pending';
+  if (requested === 'approved' && !verified) {
+    return { trust: 'needs_review', verified: false };
+  }
+  return { trust: requested, verified };
+}
+
+function restoreNativeSkillControlEntry({ platform, directory, targetDir, item, trust }) {
+  const service = new SkillService(platform);
+  const controlService = service.controlService;
+  if (!controlService || typeof controlService.registerSkill !== 'function') return;
+  return controlService.registerSkill({
+    kind: 'skill',
+    platform,
+    scope: 'user',
+    projectPath: null,
+    sourceKey: `native:${platform}:${directory}`,
+    source: {
+      kind: 'native',
+      repoId: null,
+      fullDirectory: directory
+    },
+    artifact: {
+      root: targetDir,
+      state: 'ready',
+      contentHash: hashSkillBackupFiles(item.files),
+      format: null
+    },
+    targetDirectory: directory,
+    cached: true,
+    enabled: trust === 'approved',
+    trust,
+    projection: {
+      mode: 'native-symlink',
+      sourceKey: null,
+      path: null,
+      state: trust === 'approved' ? 'enabled' : 'disabled',
+      updatedAt: null
+    },
+    managed: true,
+    name: item.name || directory,
+    description: item.description || '',
+    fullDirectory: item.source?.fullDirectory || directory,
+    isLocal: true,
+    lastError: null
+  });
+}
+
+function skillControlDisableSucceeded(result) {
+  return Boolean(result)
+    && result.enabled === false
+    && result.status !== 'conflict'
+    && result.status !== 'projection_failed'
+    && result.projection?.state !== 'conflict'
+    && result.projection?.state !== 'error';
+}
+
+function hasVerifiableManagedReceipt(entry, target, expectedRoot) {
+  const receipt = entry?.projection?.managedLink;
+  if (!receipt || typeof receipt.target !== 'string' || typeof receipt.artifactRoot !== 'string') {
+    return false;
+  }
+  if (path.resolve(receipt.target) !== path.resolve(target)) return false;
+  if (path.resolve(receipt.artifactRoot) !== path.resolve(expectedRoot)) return false;
+  try {
+    const linked = fs.readlinkSync(target);
+    return path.resolve(path.dirname(target), linked) === path.resolve(expectedRoot);
+  } catch (err) {
+    return false;
+  }
+}
+
+function resolveRestoredArtifactVersion({
+  link,
+  item,
+  artifactStore,
+  platform,
+  sourceKey,
+  fallbackFormat,
+  restoredVersions,
+  current
+}) {
+  const artifactKey = typeof link?.artifactKey === 'string' && link.artifactKey
+    ? link.artifactKey
+    : 'current';
+  if (artifactKey === 'current') return current;
+  if (restoredVersions.has(artifactKey)) return restoredVersions.get(artifactKey);
+
+  const version = (Array.isArray(item.artifactVersions) ? item.artifactVersions : [])
+    .find(candidate => candidate && candidate.key === artifactKey);
+  if (!version) return null;
+  const files = decodeSkillBackupFiles(version);
+  if (!files || files.length === 0) return null;
+  const actualHash = hashSkillBackupFiles(version.files);
+  if (!version.contentHash || actualHash !== version.contentHash) return null;
+
+  const format = String(version.format || fallbackFormat || 'skill-v1');
+  const versionSourceKey = String(version.sourceKey || `${sourceKey}:${artifactKey}`);
+  let published;
+  try {
+    published = artifactStore.publishSkill({
+      platform,
+      sourceKey: versionSourceKey,
+      files,
+      format,
+      metadata: {
+        name: item.name || '',
+        description: item.description || '',
+        targetDirectory: normalizeSkillBackupDirectory(item.directory) || '',
+        sourceScope: 'user',
+        sourceProvider: 'config-export'
+      }
+    });
+  } catch (err) {
+    return null;
+  }
+  const restored = {
+    root: published.root,
+    contentHash: published.contentHash,
+    format
+  };
+  restoredVersions.set(artifactKey, restored);
+  return restored;
+}
+
+function restoreManagedSkillDistributionLink(link, sourceEntry, overwrite) {
+  const platform = String(link?.platform || '').trim().toLowerCase();
+  if (!platform || !getSkillPlatforms().includes(platform)) return 'skipped';
+  const directory = normalizeSkillBackupDirectory(link?.directory);
+  if (!directory) return 'failed';
+
+  let targetService;
+  try {
+    targetService = new SkillService(platform);
+  } catch (err) {
+    return 'failed';
+  }
+  const installDir = targetService.installDir;
+  const target = installDir ? resolveSafePath(installDir, directory) : null;
+  if (!target) return 'failed';
+  const expectedRoot = sourceEntry?.artifact?.root;
+  if (!expectedRoot || !isRealSkillDirectory(expectedRoot)) return 'failed';
+
+  const controlService = targetService.controlService;
+  if (!controlService || typeof controlService.registerSkill !== 'function'
+    || typeof controlService.setSkillEnabled !== 'function') {
+    return 'failed';
+  }
+
+  const { distributionControlKey, DISTRIBUTION_MARKER, DISTRIBUTION_SOURCE_MARKER } = getSkillLibraryBackupHelpers();
+  const targetKey = distributionControlKey(platform, sourceEntry.controlKey);
+  const existing = typeof controlService.getSkill === 'function'
+    ? controlService.getSkill(targetKey, { scope: 'user' })
+    : null;
+  if (existing && !overwrite) return 'skipped';
+
+  let stat = null;
+  try {
+    stat = fs.lstatSync(target);
+  } catch (err) {
+    if (err.code !== 'ENOENT') return 'failed';
+  }
+
+  if (stat) {
+    if (!stat.isSymbolicLink()) {
+      // Preserve real native directories; never replace them with a link.
+      return 'skipped';
+    }
+    // A pre-existing link is retained only when an existing control record
+    // proves ownership of exactly this target/version pair. Never synthesize
+    // a receipt for a link, even when it points at the expected artifact.
+    if (!existing
+      || !hasVerifiableManagedReceipt(existing, target, expectedRoot)
+      || !existing.artifact?.root
+      || path.resolve(existing.artifact.root) !== path.resolve(expectedRoot)) {
+      return 'skipped';
+    }
+    if (existing.enabled === true) return 'success';
+    const enabled = controlService.setSkillEnabled({
+      platform,
+      controlKey: targetKey,
+      scope: 'user',
+      projectPath: null,
+      enabled: true
+    });
+    if (enabled?.enabled === true) return 'success';
+    return enabled?.status === 'conflict' ? 'skipped' : 'failed';
+  }
+
+  if (existing && existing.enabled === true) {
+    const disabled = controlService.setSkillEnabled({
+      platform,
+      controlKey: targetKey,
+      scope: 'user',
+      projectPath: null,
+      enabled: false
+    });
+    if (!skillControlDisableSucceeded(disabled)) {
+      // Do not overwrite a control record whose projection could not be disabled.
+      return 'failed';
+    }
+  }
+
+  const current = typeof controlService.getSkill === 'function'
+    ? controlService.getSkill(targetKey, { scope: 'user' })
+    : null;
+  if (current && current.artifact?.root
+    && path.resolve(current.artifact.root) === path.resolve(expectedRoot)) {
+    const enabled = controlService.setSkillEnabled({
+      platform,
+      controlKey: targetKey,
+      scope: 'user',
+      projectPath: null,
+      enabled: true
+    });
+    if (enabled?.enabled === true) return 'success';
+    return enabled?.status === 'conflict' ? 'skipped' : 'failed';
+  }
+
+  const capability = controlService.projection?.getCapability?.(platform, 'user')
+    || { mode: 'native-symlink', format: null };
+  if (capability.mode !== 'native-symlink') return 'skipped';
+
+  const targetEntry = {
+    kind: 'skill',
+    controlKey: targetKey,
+    platform,
+    scope: 'user',
+    projectPath: null,
+    // A same-platform distribution target must not share the source identity,
+    // or registerSkill would replace the source control record.
+    sourceKey: platform === String(sourceEntry.platform || '').trim().toLowerCase()
+      ? `${sourceEntry.sourceKey}:link:${directory}`
+      : sourceEntry.sourceKey,
+    source: {
+      ...(sourceEntry.source || {}),
+      [DISTRIBUTION_SOURCE_MARKER]: sourceEntry.controlKey
+    },
+    artifact: { ...sourceEntry.artifact },
+    targetDirectory: directory,
+    cached: true,
+    enabled: false,
+    trust: 'approved',
+    projection: {
+      mode: capability.mode,
+      sourceKey: sourceEntry.sourceKey,
+      [DISTRIBUTION_MARKER]: sourceEntry.controlKey,
+      state: 'disabled',
+      path: null,
+      updatedAt: null
+    },
+    managed: true,
+    name: sourceEntry.name || directory,
+    description: sourceEntry.description || '',
+    fullDirectory: sourceEntry.fullDirectory || directory,
+    isLocal: sourceEntry.isLocal === true,
+    lastError: null
+  };
+
+  try {
+    controlService.registerSkill(targetEntry);
+    const enabled = controlService.setSkillEnabled({
+      platform,
+      controlKey: targetKey,
+      scope: 'user',
+      projectPath: null,
+      enabled: true
+    });
+    if (enabled?.enabled === true) return 'success';
+    return enabled?.status === 'conflict' ? 'skipped' : 'failed';
+  } catch (err) {
+    return 'failed';
+  }
+}
+
+function findRestoredSourceEntry(controlService, platform, sourceKey, directory) {
+  if (!controlService || typeof controlService.getEffectiveSnapshot !== 'function') return null;
+  let snapshot;
+  try {
+    snapshot = controlService.getEffectiveSnapshot({ platform, scope: 'user' });
+  } catch (err) {
+    return null;
+  }
+  const entries = Array.isArray(snapshot?.skills?.active) ? snapshot.skills.active : [];
+  return entries.find(entry => (
+    !isDistributionControlEntry(entry)
+    && (
+      entry.sourceKey === sourceKey
+      || (entry.targetDirectory === directory && entry.platform === platform)
+    )
+  )) || null;
+}
+
+function restoreNativeManagedSkillLinks(item, platform, nativeEntry, skillService, overwrite) {
+  const outcomes = { failed: 0, skipped: 0 };
+  if (!nativeEntry || !Array.isArray(item.links) || item.links.length === 0) return outcomes;
+  const ownDirectory = normalizeSkillBackupDirectory(nativeEntry.targetDirectory);
+  const links = item.links.filter(link => {
+    if (!link || link.source === true) return false;
+    return !(
+      String(link.platform || '').trim().toLowerCase() === platform
+      && normalizeSkillBackupDirectory(link.directory) === ownDirectory
+    );
+  });
+  if (links.length === 0) return outcomes;
+
+  const controlService = skillService.controlService;
+  const artifactStore = skillService.artifactStore;
+  if (!controlService || !artifactStore || typeof artifactStore.publishSkill !== 'function') {
+    outcomes.failed += links.length;
+    return outcomes;
+  }
+
+  const capability = controlService.projection?.getCapability?.(platform, 'user')
+    || { mode: 'native-symlink', format: null };
+  if (capability.mode !== 'native-symlink') {
+    outcomes.skipped += links.length;
+    return outcomes;
+  }
+  const files = decodeSkillBackupFiles(item);
+  if (!files || files.length === 0) {
+    outcomes.failed += links.length;
+    return outcomes;
+  }
+  const format = String(item.artifact?.format || capability.format || 'skill-v1');
+  const sourceKey = `${nativeEntry.sourceKey}:shared`;
+
+  let published;
+  try {
+    published = artifactStore.publishSkill({
+      platform,
+      sourceKey,
+      files,
+      format,
+      metadata: {
+        name: item.name || ownDirectory,
+        description: item.description || '',
+        targetDirectory: ownDirectory,
+        sourceScope: 'user',
+        sourceProvider: 'config-export'
+      }
+    });
+  } catch (err) {
+    console.warn(`[ConfigImport] Failed to restore shared Skill artifact ${ownDirectory}:`, err.message);
+    outcomes.failed += links.length;
+    return outcomes;
+  }
+
+  const sharedSource = {
+    ...nativeEntry,
+    sourceKey,
+    artifact: {
+      root: published.root,
+      state: 'ready',
+      contentHash: published.contentHash,
+      format,
+      fetchedAt: published.fetchedAt
+    }
+  };
+  const current = {
+    root: published.root,
+    contentHash: published.contentHash,
+    format
+  };
+  const restoredVersions = new Map();
+
+  for (const link of links) {
+    const version = resolveRestoredArtifactVersion({
+      link,
+      item,
+      artifactStore,
+      platform,
+      sourceKey,
+      fallbackFormat: format,
+      restoredVersions,
+      current
+    });
+    if (!version) {
+      outcomes.failed++;
+      continue;
+    }
+    const linkSource = {
+      ...sharedSource,
+      artifact: {
+        ...sharedSource.artifact,
+        root: version.root,
+        contentHash: version.contentHash,
+        format: version.format
+      }
+    };
+    const outcome = restoreManagedSkillDistributionLink(link, linkSource, overwrite);
+    if (outcome === 'failed') outcomes.failed++;
+    else if (outcome === 'skipped') outcomes.skipped++;
+  }
+
+  return outcomes;
+}
+
+function importManagedSkillBackupItem(item, platform, skillService, overwrite, results) {
+  if ((item.scope || 'user') !== 'user') {
+    results.skills.skipped++;
+    return;
+  }
+
+  const directory = normalizeSkillBackupDirectory(item.directory);
+  const files = decodeSkillBackupFiles(item);
+  if (!directory || !files || files.length === 0) {
+    results.skills.failed++;
+    return;
+  }
+
+  const { trust } = restoredSkillTrust(item);
+  const baseDir = skillService.installDir;
+  const controlService = skillService.controlService;
+  const artifactStore = skillService.artifactStore;
+  const canRestoreArtifact = Boolean(
+    controlService
+    && typeof controlService.registerSkill === 'function'
+    && typeof controlService.setSkillEnabled === 'function'
+    && typeof controlService.getEffectiveSnapshot === 'function'
+    && artifactStore
+    && typeof artifactStore.publishSkill === 'function'
+  );
+
+  // A real native directory is preserved as a directory; the backup only
+  // overwrites its files when overwrite is requested.
+  if (item.nativeDirectory || !canRestoreArtifact) {
+    const status = writeSkillBackupFiles(baseDir, directory, files, {
+      overwrite,
+      preserveExistingDirectory: Boolean(item.nativeDirectory)
+    });
+    if (status === 'success' && item.nativeDirectory) {
+      try {
+        const targetDir = resolveSafePath(baseDir, directory);
+        if (targetDir) {
+          const nativeEntry = restoreNativeSkillControlEntry({ platform, directory, targetDir, item, trust });
+          if (trust === 'approved') {
+            const outcomes = restoreNativeManagedSkillLinks(item, platform, nativeEntry, skillService, overwrite);
+            results.skills.failed += outcomes.failed;
+            results.skills.skipped += outcomes.skipped;
+          }
+        }
+      } catch (err) {
+        console.warn('[ConfigImport] Failed to register restored native Skill:', err.message);
+      }
+    }
+    if (status === 'success') results.skills.success++;
+    else if (status === 'skipped') results.skills.skipped++;
+    else results.skills.failed++;
+    return;
+  }
+
+  const sourceKey = String(item.artifact?.sourceKey || `config-export:${platform}:${directory}`);
+  const existing = findRestoredSourceEntry(controlService, platform, sourceKey, directory);
+  if (existing && !overwrite) {
+    results.skills.skipped++;
+    return;
+  }
+
+  if (existing && existing.enabled === true) {
+    const disabled = controlService.setSkillEnabled({
+      platform,
+      controlKey: existing.controlKey,
+      scope: 'user',
+      projectPath: null,
+      enabled: false
+    });
+    if (!skillControlDisableSucceeded(disabled)) {
+      // Preserve the existing control/receipt rather than overwriting it.
+      results.skills.skipped++;
+      return;
+    }
+  }
+
+  const capability = controlService.projection?.getCapability?.(platform, 'user')
+    || { mode: 'native-symlink', format: null };
+  if (capability.mode !== 'native-symlink') {
+    results.skills.skipped++;
+    return;
+  }
+  const format = String(item.artifact?.format || capability.format || 'skill-v1');
+
+  let published;
+  try {
+    published = artifactStore.publishSkill({
+      platform,
+      sourceKey,
+      files,
+      format,
+      metadata: {
+        name: item.name || directory,
+        description: item.description || '',
+        targetDirectory: directory,
+        sourceScope: 'user',
+        sourceProvider: item.source?.kind || 'config-export'
+      }
+    });
+  } catch (err) {
+    console.warn(`[ConfigImport] Failed to restore Skill artifact ${directory}:`, err.message);
+    results.skills.failed++;
+    return;
+  }
+
+  const sourceEntry = {
+    kind: 'skill',
+    ...(existing?.controlKey ? { controlKey: existing.controlKey } : {}),
+    platform,
+    scope: 'user',
+    projectPath: null,
+    sourceKey,
+    source: {
+      kind: item.source?.kind || 'config-export',
+      repoId: item.source?.repoId || null,
+      fullDirectory: item.source?.fullDirectory || directory
+    },
+    artifact: {
+      root: published.root,
+      state: 'ready',
+      contentHash: published.contentHash,
+      format,
+      fetchedAt: published.fetchedAt
+    },
+    targetDirectory: directory,
+    cached: true,
+    enabled: false,
+    trust,
+    projection: {
+      mode: capability.mode,
+      sourceKey,
+      path: null,
+      state: 'disabled',
+      updatedAt: null
+    },
+    managed: true,
+    name: item.name || directory,
+    description: item.description || '',
+    fullDirectory: item.source?.fullDirectory || directory,
+    isLocal: true,
+    lastError: null
+  };
+
+  let registered;
+  try {
+    registered = controlService.registerSkill(sourceEntry);
+  } catch (err) {
+    console.warn(`[ConfigImport] Failed to register restored Skill ${directory}:`, err.message);
+    results.skills.failed++;
+    return;
+  }
+
+  let failedLinks = 0;
+  let skippedLinks = 0;
+  if (trust === 'approved') {
+    const links = Array.isArray(item.links) ? item.links : [];
+    const ownLink = links.find(link => (
+      link && (
+        link.source === true
+        || (
+          String(link.platform || '').trim().toLowerCase() === platform
+          && normalizeSkillBackupDirectory(link.directory) === directory
+        )
+      )
+    ));
+    const current = {
+      root: registered.artifact.root,
+      contentHash: registered.artifact.contentHash,
+      format: registered.artifact.format
+    };
+    const restoredVersions = new Map();
+
+    if (ownLink) {
+      const artifactKey = typeof ownLink.artifactKey === 'string' && ownLink.artifactKey
+        ? ownLink.artifactKey
+        : 'current';
+      if (artifactKey === 'current') {
+        let outcome;
+        try {
+          const enabled = controlService.setSkillEnabled({
+            platform,
+            controlKey: registered.controlKey,
+            scope: 'user',
+            projectPath: null,
+            enabled: true
+          });
+          outcome = enabled?.enabled === true
+            ? 'success'
+            : (enabled?.status === 'conflict' ? 'skipped' : 'failed');
+        } catch (err) {
+          outcome = 'failed';
+        }
+        if (outcome === 'failed') failedLinks++;
+        else if (outcome === 'skipped') skippedLinks++;
+      } else {
+        const version = resolveRestoredArtifactVersion({
+          link: ownLink,
+          item,
+          artifactStore,
+          platform,
+          sourceKey,
+          fallbackFormat: format,
+          restoredVersions,
+          current
+        });
+        if (!version) {
+          failedLinks++;
+        } else {
+          const linkSource = {
+            ...registered,
+            artifact: {
+              ...registered.artifact,
+              root: version.root,
+              contentHash: version.contentHash,
+              format: version.format
+            }
+          };
+          const outcome = restoreManagedSkillDistributionLink(ownLink, linkSource, overwrite);
+          if (outcome === 'failed') failedLinks++;
+          else if (outcome === 'skipped') skippedLinks++;
+        }
+      }
+    }
+
+    for (const link of links) {
+      if (link === ownLink) continue;
+      if (link && link.source === true) continue;
+      const version = resolveRestoredArtifactVersion({
+        link,
+        item,
+        artifactStore,
+        platform,
+        sourceKey,
+        fallbackFormat: format,
+        restoredVersions,
+        current
+      });
+      if (!version) {
+        failedLinks++;
+        continue;
+      }
+      const linkSource = {
+        ...registered,
+        artifact: {
+          ...registered.artifact,
+          root: version.root,
+          contentHash: version.contentHash,
+          format: version.format
+        }
+      };
+      const outcome = restoreManagedSkillDistributionLink(link, linkSource, overwrite);
+      if (outcome === 'failed') failedLinks++;
+      else if (outcome === 'skipped') skippedLinks++;
+    }
+  }
+
+  results.skills.success++;
+  results.skills.failed += failedLinks;
+  results.skills.skipped += skippedLinks;
+}
+
 /**
  * 导入配置
  * @param {Object} importData - 导入的配置对象
@@ -2179,75 +3353,28 @@ async function importConfigs(importData, options = {}) {
           ensureDir(baseDir);
 
           for (const skill of platformSkills) {
-            const directory = skill.directory;
-            const skillDir = resolveSafePath(baseDir, directory);
-            if (!skillDir) {
-              results.skills.failed++;
-              continue;
-            }
-
-            if (fs.existsSync(skillDir) && !overwrite) {
-              results.skills.skipped++;
-              continue;
-            }
-
-            const files = Array.isArray(skill.files) ? skill.files : [];
-            if (files.length === 0) {
-              results.skills.failed++;
-              continue;
-            }
-
-            // Stage the whole skill first: a malformed archive must not destroy
-            // the installation that is already on disk.
-            const stagingDir = path.join(baseDir, `.import-${process.pid}-${crypto.randomUUID()}`);
-            let staged = true;
-            try {
-              ensureDir(stagingDir);
-              for (const file of files) {
-                const filePath = resolveSafePath(stagingDir, file.path);
-                if (!filePath) {
-                  staged = false;
-                  break;
-                }
-                ensureDir(path.dirname(filePath));
-                if (file.encoding === SKILL_FILE_ENCODING) {
-                  fs.writeFileSync(filePath, Buffer.from(file.content || '', SKILL_FILE_ENCODING));
-                } else {
-                  fs.writeFileSync(filePath, file.content || '', file.encoding || 'utf8');
-                }
+            if (isManagedSkillBackupItem(skill)) {
+              try {
+                importManagedSkillBackupItem(skill, platform, skillService, overwrite, results);
+              } catch (err) {
+                console.error(`[ConfigImport] Failed to restore managed Skill ${skill?.directory || ''}:`, err);
+                results.skills.failed++;
               }
-            } catch (err) {
-              console.error(`[ConfigImport] 读取技能 ${directory} 失败:`, err);
-              staged = false;
+              continue;
             }
 
-            if (!staged) {
-              fs.rmSync(stagingDir, { recursive: true, force: true });
+            // Legacy backups store one real directory per platform.
+            const directory = normalizeSkillBackupDirectory(skill.directory);
+            const files = decodeSkillBackupFiles(skill);
+            if (!directory || !files || files.length === 0) {
               results.skills.failed++;
               continue;
             }
 
-            try {
-              ensureDir(path.dirname(skillDir));
-              if (fs.existsSync(skillDir)) {
-                const backupDir = `${skillDir}.import-backup-${crypto.randomUUID()}`;
-                fs.renameSync(skillDir, backupDir);
-                try {
-                  fs.renameSync(stagingDir, skillDir);
-                } catch (err) {
-                  fs.renameSync(backupDir, skillDir);
-                  throw err;
-                }
-                fs.rmSync(backupDir, { recursive: true, force: true });
-              } else {
-                fs.renameSync(stagingDir, skillDir);
-              }
-              results.skills.success++;
-            } catch (err) {
-              console.error(`[ConfigImport] 替换技能 ${directory} 失败:`, err);
-              fs.rmSync(stagingDir, { recursive: true, force: true });
-              results.skills.failed++;
-            }
+            const status = writeSkillBackupFiles(baseDir, directory, files, { overwrite });
+            if (status === 'success') results.skills.success++;
+            else if (status === 'skipped') results.skills.skipped++;
+            else results.skills.failed++;
           }
         }
       } catch (err) {
