@@ -92,7 +92,7 @@ const schema = {
           additionalProperties: false,
           required: ['mode', 'format'],
           properties: {
-            mode: { enum: ['native-copy', 'native-filter', 'unsupported'] },
+            mode: { enum: ['native-symlink', 'native-copy', 'native-filter', 'unsupported'] },
             format: { anyOf: [{ type: 'null' }, { type: 'string', pattern: '^[a-z][a-z0-9-]*-skill-v[0-9]+$' }] }
           }
         },
@@ -101,7 +101,7 @@ const schema = {
           additionalProperties: false,
           required: ['mode', 'format'],
           properties: {
-            mode: { enum: ['native-copy', 'native-filter', 'unsupported'] },
+            mode: { enum: ['native-symlink', 'native-copy', 'native-filter', 'unsupported'] },
             format: { anyOf: [{ type: 'null' }, { type: 'string', pattern: '^[a-z][a-z0-9-]*-skill-v[0-9]+$' }] }
           }
         }

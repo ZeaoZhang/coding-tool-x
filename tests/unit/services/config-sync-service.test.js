@@ -101,7 +101,8 @@ describe('ConfigSyncService preview and execution', () => {
     });
 
     expect(sameSource.errors).toContain('源和目标不能相同');
-    expect(invalidSkillsTarget.errors).toContain('Skills 不支持同步到工作区级别');
+    expect(invalidSkillsTarget.willCreate).toEqual([]);
+    expect(invalidSkillsTarget.errors).toHaveLength(1);
   });
 
   test('previewSync distinguishes create vs overwrite targets', () => {

@@ -11,6 +11,9 @@ const { api, message } = vi.hoisted(() => ({
     refreshSkills: vi.fn(),
     getSkillRefreshTask: vi.fn(),
     toggleSkill: vi.fn(),
+    getSkillLibrary: vi.fn(),
+    setSkillDistribution: vi.fn(),
+    setSkillTrust: vi.fn(),
     getOmpSkillSettings: vi.fn(),
     updateOmpSkillSettings: vi.fn()
   },
@@ -179,6 +182,7 @@ vi.mock('naive-ui', async () => {
     NSelect,
     NSpin: shell('NSpin'),
     NSwitch,
+    NTag: shell('NTag'),
     useMessage: () => message
   }
 })
@@ -188,6 +192,15 @@ const validSettings = Object.freeze({
   enableClaudeUser: true,
   enablePiUser: false,
   enablePiProject: true
+})
+
+const validLibrary = Object.freeze({
+  success: true,
+  platforms: [
+    { key: 'claude', label: 'Claude' },
+    { key: 'omp', label: 'OMP' }
+  ],
+  skills: []
 })
 
 const irrelevantStubs = {
@@ -278,6 +291,8 @@ afterAll(() => {
 beforeEach(() => {
   vi.resetAllMocks()
   api.getSkills.mockResolvedValue({ success: true, skills: [] })
+  api.getSkillLibrary.mockResolvedValue(validLibrary)
+  api.getOmpSkillSettings.mockResolvedValue({ success: true, settings: { ...validSettings } })
   api.refreshSkills.mockResolvedValue({ task: { id: 'refresh-task', status: 'succeeded' } })
   api.getSkillRefreshTask.mockResolvedValue({ task: { id: 'refresh-task', status: 'succeeded' } })
 })
@@ -341,22 +356,25 @@ describe('SkillManager standalone platform query', () => {
   })
 
   test.each([
-    ['omp', 'omp', true],
-    ['claude', 'claude', false],
-    [['omp'], 'omp', true],
+    ['omp', true],
+    ['claude', false],
+    [['omp'], true],
 
-    [['omp', 'claude'], 'omp', true],
-    [['unknown', 'omp'], 'claude', false],
-    [null, 'claude', false],
-    [[], 'claude', false],
-    [undefined, 'claude', false],
-    ['unknown', 'claude', false]
-  ])('query platform %s resolves to %s and controls the OMP settings entry', async (platform, resolvedPlatform, showsSettings) => {
+    [['omp', 'claude'], true],
+    [['unknown', 'omp'], false],
+    [null, false],
+    [[], false],
+    [undefined, false],
+    ['unknown', false]
+  ])('query platform %s resolves into the unified library and controls the OMP settings entry', async (platform, showsSettings) => {
     route.query = platform === undefined ? {} : { platform }
     const wrapper = mountTracked(SkillManager, {
       global: { stubs: irrelevantStubs }
     })
-    expect(api.getSkills).toHaveBeenLastCalledWith(resolvedPlatform, {})
+    await flushPromises()
+
+    expect(api.getSkillLibrary).toHaveBeenCalled()
+    expect(api.getSkills).not.toHaveBeenCalled()
     const settingsButton = findSettingsButton(wrapper)
     expect(settingsButton.exists()).toBe(showsSettings)
 
@@ -366,18 +384,20 @@ describe('SkillManager standalone platform query', () => {
     }
   })
 
-  test('reactive query changes update the panel and close the OMP settings modal', async () => {
+  test('reactive query changes update the operation platform and close the OMP settings modal', async () => {
     route.query = { platform: 'omp' }
     const wrapper = mountTracked(SkillManager, {
       global: { stubs: irrelevantStubs }
     })
+    await flushPromises()
     await findSettingsButton(wrapper).trigger('click')
     expect(wrapper.findComponent(OmpSkillSettingsModal).props('visible')).toBe(true)
 
     route.query = { platform: 'claude' }
     await nextTick()
+    await flushPromises()
 
-    expect(api.getSkills).toHaveBeenLastCalledWith('claude', {})
+    expect(findSettingsButton(wrapper).exists()).toBe(false)
     expect(wrapper.findComponent(OmpSkillSettingsModal).props('visible')).toBe(false)
   })
 })

@@ -357,9 +357,12 @@ class EffectiveControlService {
         if (projectionResult.status === 'conflict' || projectionResult.state === 'conflict') {
           const conflicted = {
             ...next,
-            enabled: false,
+            enabled: requested ? false : current.enabled === true,
             projection: { ...next.projection, ...clone(projectionResult) },
-            status: 'conflict'
+            status: 'conflict',
+            lastError: projectionResult.conflictWith
+              ? `Skill projection conflict: ${projectionResult.conflictWith}`
+              : (next.lastError || null)
           };
           manifest.skills[controlKey] = conflicted;
           this._writeScope(scopeOptions, manifest);
@@ -400,6 +403,11 @@ class EffectiveControlService {
           const projectionResult = this.projection?.disable?.(next);
           if (projectionResult && typeof projectionResult.then !== 'function') {
             next.projection = { ...next.projection, ...projectionResult };
+            if (projectionResult.status === 'conflict' || projectionResult.state === 'conflict') {
+              next.lastError = projectionResult.conflictWith
+                ? `Skill projection conflict: ${projectionResult.conflictWith}`
+                : next.lastError;
+            }
           }
         } catch (error) {
           next.projection = { ...next.projection, state: 'error', status: 'error', updatedAt: this.clock() };

@@ -59,7 +59,7 @@ function clone(value) {
 }
 
 function contentBuffer(file) {
-  if (Buffer.isBuffer(file.content)) return Buffer.from(file.content);
+  if (Buffer.isBuffer(file.content)) return file.content;
   if (file.encoding === 'base64') return Buffer.from(String(file.content || ''), 'base64');
   if (file.content === undefined || file.content === null) {
     throw new Error(`Skill artifact file ${file.relativePath || ''} has no content`);
@@ -84,6 +84,7 @@ function hashFileTree(files) {
   const normalized = files
     .map(file => ({
       relativePath: normalizeSafeRelativePath(file.relativePath, 'Skill artifact file path', { allowHiddenSegments: true }),
+      mode: Number.isInteger(file.mode) ? file.mode & 0o777 : 0o644,
       content: contentBuffer(file)
     }))
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
@@ -91,6 +92,11 @@ function hashFileTree(files) {
   for (const file of normalized) {
     hash.update(file.relativePath);
     hash.update('\0');
+    // Keep the existing digest for ordinary text files. Frame binary content and
+    // non-default modes so executable or binary-only changes create a new root.
+    if (file.mode !== 0o644 || file.content.includes(0)) {
+      hash.update(`\0${file.mode}:${file.content.length}\0`);
+    }
     hash.update(file.content);
     hash.update('\0');
   }
@@ -207,63 +213,60 @@ class SkillArtifactStore {
       sourceKey: paths.sourceKey,
       format: paths.normalizedFormat,
       contentHash,
+      layoutVersion: 2,
       state: 'ready',
       fetchedAt: safeMetadata.fetchedAt || now,
       updatedAt: now
     };
-    const parentDir = paths.sourceDir;
-    const tempFormatDir = path.join(parentDir, `.${paths.normalizedFormat}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-    const tempContentDir = path.join(tempFormatDir, 'content');
-    const tempMetadataPath = path.join(tempFormatDir, 'metadata.json');
-    const targetFormatDir = paths.formatDir;
-    const backupFormatDir = path.join(parentDir, `.${paths.normalizedFormat}.bak-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+    // A CLI may still be linked to an earlier approved version during refresh.
+    const contentDir = path.join(paths.formatDir, contentHash);
+    const metadataPath = path.join(paths.formatDir, 'metadata.json');
+    const nonce = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const tempContentDir = path.join(paths.formatDir, `.content-${nonce}`);
+    const tempMetadataPath = path.join(paths.formatDir, `.metadata-${nonce}`);
 
     try {
-      this.fs.mkdirSync(parentDir, { recursive: true });
-      ensureNoSymlinkPath(this.fs, this.root, parentDir);
-      this._writeFiles(tempContentDir, normalizedFiles);
+      this.fs.mkdirSync(paths.formatDir, { recursive: true });
+      ensureNoSymlinkPath(this.fs, this.root, contentDir);
+      if (!this.fs.existsSync(contentDir)) {
+        this._writeFiles(tempContentDir, normalizedFiles);
+        try {
+          this.fs.renameSync(tempContentDir, contentDir);
+        } catch (error) {
+          // Another publisher can finish the same version first.
+          if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+          ensureNoSymlinkPath(this.fs, this.root, contentDir);
+          if (!this.fs.statSync(contentDir).isDirectory()) throw error;
+        }
+      }
       this.fs.writeFileSync(tempMetadataPath, `${JSON.stringify(artifactMetadata, null, 2)}\n`, {
         encoding: 'utf8',
         mode: 0o600
       });
-      if (typeof this.fs.chmodSync === 'function') this.fs.chmodSync(tempMetadataPath, 0o600);
-
-      let movedExisting = false;
-      if (this.fs.existsSync(targetFormatDir)) {
-        ensureNoSymlinkPath(this.fs, this.root, targetFormatDir);
-        this.fs.renameSync(targetFormatDir, backupFormatDir);
-        movedExisting = true;
-      }
-      try {
-        this.fs.renameSync(tempFormatDir, targetFormatDir);
-      } catch (error) {
-        if (movedExisting && this.fs.existsSync(backupFormatDir) && !this.fs.existsSync(targetFormatDir)) {
-          this.fs.renameSync(backupFormatDir, targetFormatDir);
-        }
-        throw error;
-      }
-      if (movedExisting) removePath(this.fs, backupFormatDir);
-    } catch (error) {
-      removePath(this.fs, tempFormatDir);
-      removePath(this.fs, backupFormatDir);
-      throw error;
+      this.fs.renameSync(tempMetadataPath, metadataPath);
+    } finally {
+      removePath(this.fs, tempContentDir);
+      removePath(this.fs, tempMetadataPath);
     }
 
     return {
       ...clone(artifactMetadata),
-      root: path.join(targetFormatDir, 'content'),
-      metadataPath: path.join(targetFormatDir, 'metadata.json')
+      root: contentDir,
+      metadataPath
     };
   }
 
-  _readMetadata(metadataPath, fallback = {}) {
+  _readMetadata(metadataPath) {
     try {
       const parsed = JSON.parse(this.fs.readFileSync(metadataPath, 'utf8'));
       if (!isPlainObject(parsed)) return null;
       assertSafeMetadata(parsed);
+      if (parsed.layoutVersion === 2 && !/^[a-f0-9]{64}$/.test(parsed.contentHash)) return null;
+      const root = path.join(path.dirname(metadataPath), parsed.layoutVersion === 2 ? parsed.contentHash : 'content');
+      ensureNoSymlinkPath(this.fs, this.root, root);
       return {
         ...parsed,
-        root: fallback.root || path.join(path.dirname(metadataPath), 'content'),
+        root,
         metadataPath
       };
     } catch (error) {

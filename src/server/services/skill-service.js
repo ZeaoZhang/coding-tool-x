@@ -213,6 +213,13 @@ function isRootSkillFile(filePath = '') {
   return filePath === 'SKILL.md' || filePath.endsWith('/SKILL.md');
 }
 
+function normalizeRepoFileMode(mode) {
+  const value = String(mode || '');
+  if (!/^[0-7]{5,6}$/.test(value)) return null;
+  const parsed = parseInt(value, 8) & 0o777;
+  return parsed > 0 ? parsed : null;
+}
+
 function normalizeSkillRelativePath(input, label = 'skill directory', options = {}) {
   return normalizeSafeRelativePath(input, label, {
     allowHiddenSegments: true,
@@ -599,7 +606,7 @@ class SkillService {
     if (capability) return capability;
     const mapping = this.registry?.resolve?.(this.platform)?.projectResources?.skills;
     return mapping || scope === 'user'
-      ? { mode: 'native-copy', format: null }
+      ? { mode: 'native-symlink', format: null }
       : { mode: 'unsupported', format: null };
   }
 
@@ -623,7 +630,7 @@ class SkillService {
     const projectionUnsupported = skill.protected
       || skill.readonly === true
       || artifact?.state === 'unsupported'
-      || projectionCapability.mode !== 'native-copy';
+      || projectionCapability.mode !== 'native-symlink';
     return {
       kind: 'skill',
       controlKey,
@@ -697,6 +704,7 @@ class SkillService {
           && item.targetDirectory === candidate.targetDirectory
           && item.sourceKey !== candidate.sourceKey
           && item.artifact?.root
+          && !(item.enabled === true && item.projection?.mode === 'native-symlink')
         )) || null;
       }
       if (!entry) {
@@ -1488,7 +1496,12 @@ class SkillService {
       const contentFiles = [];
       for (const file of files) {
         const content = await this.fetchSkillFileContent(repo, file.source);
-        contentFiles.push({ relativePath: file.relativePath, content });
+        const mode = normalizeRepoFileMode(file.source.mode);
+        contentFiles.push({
+          relativePath: file.relativePath,
+          content,
+          ...(mode ? { mode } : {})
+        });
       }
       const skillMd = contentFiles.find(file => file.relativePath === 'SKILL.md');
       if (!skillMd) continue;
@@ -1546,7 +1559,12 @@ class SkillService {
         const relativePath = normalizeSkillRelativePath(path.relative(skillDir, sourcePath), 'skill file path', {
           allowHiddenSegments: true
         });
-        files.push({ relativePath, content: fs.readFileSync(sourcePath) });
+        const stats = fs.statSync(sourcePath);
+        files.push({
+          relativePath,
+          content: fs.readFileSync(sourcePath),
+          mode: stats.mode & 0o777
+        });
       }
     };
     visit(skillDir);
@@ -1612,7 +1630,7 @@ class SkillService {
       trust: 'pending',
       projection: {
         mode: projectionCapability.mode,
-        state: projectionCapability.mode === 'native-copy' ? 'disabled' : 'unsupported',
+        state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
         path: null,
         updatedAt: null
       },
@@ -1669,7 +1687,7 @@ class SkillService {
         trust: 'pending',
         projection: {
           mode: projectionCapability.mode,
-          state: projectionCapability.mode === 'native-copy' ? 'disabled' : 'unsupported',
+          state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
           path: null,
           updatedAt: null
         },
@@ -1762,7 +1780,7 @@ class SkillService {
       trust: 'pending',
       projection: {
         mode: projectionCapability.mode,
-        state: projectionCapability.mode === 'native-copy' ? 'disabled' : 'unsupported',
+        state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
         path: null,
         updatedAt: null
       },
@@ -1902,8 +1920,8 @@ class SkillService {
       enabled: changed ? false : existing.enabled === true,
       trust: changed ? 'needs_review' : (existing.trust || 'pending'),
       projection: changed
-        ? { ...(existing?.projection || {}), mode: existing?.projection?.mode || 'native-copy', state: 'disabled', updatedAt: Date.now() }
-        : (existing?.projection || { mode: 'native-copy', state: 'disabled', updatedAt: Date.now() }),
+        ? { ...(existing?.projection || {}), mode: existing?.projection?.mode || 'native-symlink', state: 'disabled', updatedAt: Date.now() }
+        : (existing?.projection || { mode: 'native-symlink', state: 'disabled', updatedAt: Date.now() }),
       managed: true,
       lastError: staleProjectionError,
       createdAt: existing?.createdAt || Date.now(),
@@ -2821,7 +2839,7 @@ class SkillService {
    */
   isInstalled(directory, options = {}) {
     try {
-      const { path: skillPath } = this.resolveInstallPath(directory, 'skill directory', options);
+      const { path: skillPath } = this._resolveReadRoot(directory, options);
       return fs.existsSync(path.join(skillPath, 'SKILL.md'));
     } catch {
       return false;
@@ -3185,13 +3203,112 @@ ${content}
     };
   }
 
+  _isArtifactStorePath(root) {
+    const storeRoot = this.artifactStore?.root;
+    if (!storeRoot || typeof root !== 'string' || !path.isAbsolute(root)) return false;
+    const resolvedStore = path.resolve(storeRoot);
+    const resolvedRoot = path.resolve(root);
+    const relative = path.relative(resolvedStore, resolvedRoot);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return false;
+    }
+    try {
+      if (fs.lstatSync(resolvedStore).isSymbolicLink()) return false;
+      assertNoSymlinkComponents(resolvedStore, resolvedRoot, fs);
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  _managedEntryForLink(target, safeDirectory, options = {}) {
+    const linkTarget = path.resolve(path.dirname(target), fs.readlinkSync(target));
+    const scope = options.scope || 'user';
+    const projectPath = scope === 'project' ? this._skillCwdKey(options) : null;
+    let active = [];
+    try {
+      active = this.controlService?.getEffectiveSnapshot?.({
+        platform: this.platform,
+        scope,
+        projectPath
+      })?.skills?.active || [];
+    } catch {
+      active = [];
+    }
+    for (const entry of active) {
+      if (!entry || normalizeRepoPath(entry.targetDirectory) !== normalizeRepoPath(safeDirectory)) continue;
+      const root = entry.artifact?.root;
+      if (typeof root !== 'string' || !path.isAbsolute(root)) continue;
+      if (path.resolve(root) !== linkTarget) continue;
+      const receipt = entry.projection?.managedLink;
+      if (
+        !receipt
+        || typeof receipt.target !== 'string'
+        || typeof receipt.artifactRoot !== 'string'
+        || path.resolve(receipt.target) !== path.resolve(target)
+        || path.resolve(receipt.artifactRoot) !== path.resolve(root)
+      ) {
+        continue;
+      }
+      if (!this._isArtifactStorePath(root)) continue;
+      let stat;
+      try {
+        stat = fs.lstatSync(root);
+      } catch {
+        continue;
+      }
+      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+      const skillMd = path.join(root, 'SKILL.md');
+      if (!fs.existsSync(skillMd) || fs.lstatSync(skillMd).isSymbolicLink()) continue;
+      return entry;
+    }
+    return null;
+  }
+
+  _resolveManagedArtifactLink(target, safeDirectory, options = {}) {
+    const entry = this._managedEntryForLink(target, safeDirectory, options);
+    if (!entry) {
+      throw new Error(`Skill directory symlink is not a managed artifact: ${safeDirectory}`);
+    }
+    return entry.artifact.root;
+  }
+
+  /**
+   * Resolve a readable Skill root. Managed projection symlinks read from the
+   * canonical artifact; foreign links are rejected instead of followed.
+   */
+  _resolveReadRoot(directory, options = {}) {
+    if (options.refresh !== false) this.refreshOmpPaths();
+    const safeDirectory = this.normalizeSkillDirectory(directory, 'skill directory');
+    const scopeOptions = this.resolveScopeOptions(options);
+    const target = resolveInsideRoot(scopeOptions.writeRoot, safeDirectory, 'skill directory', {
+      allowHiddenSegments: true
+    });
+    let stat;
+    try {
+      stat = fs.lstatSync(target);
+    } catch (error) {
+      if (error.code === 'ENOENT') return { safeDirectory, path: target, managed: false };
+      throw error;
+    }
+    if (!stat.isSymbolicLink()) {
+      assertNoSymlinkComponents(scopeOptions.writeRoot, target, fs);
+      return { safeDirectory, path: target, managed: false };
+    }
+    return {
+      safeDirectory,
+      path: this._resolveManagedArtifactLink(target, safeDirectory, options),
+      managed: true
+    };
+  }
+
   /**
    * 获取技能目录下所有文件列表
    * @param {string} directory - 技能目录名
    * @returns {Array<{path: string, size: number, isDirectory: boolean}>}
    */
   getSkillFiles(directory, options = {}) {
-    const { safeDirectory, path: skillPath } = this.resolveInstallPath(directory, 'skill directory', options);
+    const { safeDirectory, path: skillPath } = this._resolveReadRoot(directory, options);
 
     if (!fs.existsSync(skillPath)) {
       throw new Error(`技能 "${safeDirectory}" 不存在`);
@@ -3243,7 +3360,7 @@ ${content}
    * @returns {Object} 文件内容
    */
   getSkillFileContent(directory, filePath, options = {}) {
-    const { path: skillPath } = this.resolveInstallPath(directory, 'skill directory', options);
+    const { path: skillPath } = this._resolveReadRoot(directory, options);
     const safeFilePath = normalizeSkillRelativePath(filePath, 'skill file path');
     const fullPath = resolveInsideRoot(skillPath, safeFilePath, 'skill file path', { allowHiddenSegments: true });
     assertNoSymlinkComponents(skillPath, fullPath, fs);
@@ -3500,9 +3617,18 @@ ${content}
       }
     }
 
-    const localSkillDir = this.resolveInstallPath(safeDirectory, 'skill directory', options).path;
-    const localPath = path.join(localSkillDir, 'SKILL.md');
-    if (fs.existsSync(localPath) && !fs.lstatSync(localPath).isSymbolicLink()) {
+    let localSkillDir = null;
+    try {
+      localSkillDir = this.resolveInstallPath(safeDirectory, 'skill directory', options).path;
+    } catch {
+      localSkillDir = null;
+    }
+    const localPath = localSkillDir ? path.join(localSkillDir, 'SKILL.md') : '';
+    if (
+      localSkillDir
+      && fs.existsSync(localPath)
+      && !fs.lstatSync(localPath).isSymbolicLink()
+    ) {
       const projectPath = scope === 'project' ? this._skillCwdKey(options) : null;
       const sourceKey = projectPath
         ? `native:${this.platform}:${safeDirectory}:project:${projectPath}`
@@ -3553,6 +3679,32 @@ ${content}
         cached: true,
         readonly: cachedLocalSkill.readonly === true
       });
+    }
+
+    let managedEntry = null;
+    try {
+      const scopeOptions = this.resolveScopeOptions(options);
+      const target = resolveInsideRoot(scopeOptions.writeRoot, safeDirectory, 'skill directory', {
+        allowHiddenSegments: true
+      });
+      if (fs.lstatSync(target).isSymbolicLink()) {
+        managedEntry = this._managedEntryForLink(target, safeDirectory, options);
+      }
+    } catch {
+      managedEntry = null;
+    }
+    if (managedEntry) {
+      const sourceKind = managedEntry.source?.kind || 'native';
+      return readDetail(managedEntry.artifact.root, {
+        source: sourceKind,
+        sourceProvider: sourceKind,
+        sourceScope: managedEntry.scope,
+        projectPath: managedEntry.projectPath,
+        sourceKey: managedEntry.sourceKey,
+        enabled: managedEntry.enabled === true,
+        cached: true,
+        readonly: false
+      }, managedEntry);
     }
 
     const requestedProjectPath = scope === 'project' ? this._skillCwdKey(options) : null;

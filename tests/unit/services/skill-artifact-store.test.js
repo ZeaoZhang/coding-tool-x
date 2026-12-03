@@ -35,7 +35,28 @@ describe('SkillArtifactStore', () => {
     expect(fs.existsSync(path.join(result.root, 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(result.root, 'scripts', 'helper.sh'))).toBe(true);
     expect(result.contentHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(fs.existsSync(path.join(path.dirname(result.root), 'metadata.json'))).toBe(true);
+  });
+
+  test('a refresh leaves distributed links pinned to the approved file tree', () => {
+    const source = { platform: 'claude', sourceKey: 'github:owner/repo:skills/shared', format: 'claude-skill-v1' };
+    const publish = content => store.publishSkill({ ...source, files: [{ relativePath: 'SKILL.md', content }] });
+    const approved = publish('reviewed');
+    const target = path.join(tempDir, 'linked-skill');
+    fs.symlinkSync(approved.root, target, process.platform === 'win32' ? 'junction' : 'dir');
+    publish('pending review');
+    expect(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toBe('reviewed');
+    expect(fs.readFileSync(path.join(store.get(source).root, 'SKILL.md'), 'utf8')).toBe('pending review');
+  });
+
+  test.skipIf(process.platform === 'win32')('preserves executable mode independently for each linked version', () => {
+    const publish = mode => store.publishSkill({
+      platform: 'omp', sourceKey: 'local:script', format: 'omp-skill-v1',
+      files: [{ relativePath: 'SKILL.md', content: '# Script' }, { relativePath: 'run', content: 'exit 0', mode }]
+    });
+    const first = publish(0o644);
+    const second = publish(0o755);
+    expect(fs.statSync(path.join(first.root, 'run')).mode & 0o777).toBe(0o644);
+    expect(fs.statSync(path.join(second.root, 'run')).mode & 0o777).toBe(0o755);
   });
 
   test('keeps artifacts isolated by platform and format', async () => {

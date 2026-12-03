@@ -50,9 +50,9 @@
 - OMP Commands 按 OMP 原生语义管理为 slash commands，OMP Plugins 按 packages / extensions 管理
 - 支持 MCP 服务器配置、预设、连通性测试和多平台写入；OMP 写入原生 `mcp.json`
 - Skill 仓库只保存 source reference；手动刷新时下载仓库中发现的每个 Skill 完整目录，不保存仓库归档或 tree
-- 每个 CLI 使用独立的 Skill artifact 格式和目录：`claude-skill-v1`、`codex-skill-v1`、`gemini-skill-v1`、`opencode-skill-v1`、`omp-skill-v1`
+- 在顶部「技能库」或 `/skills` 集中管理用户级 Skill。选择目标 CLI 的开关后，它的原生技能目录会出现一个指向中央库版本的目录软链接（Windows 使用目录联接）。多个 CLI 可同时使用同一份内容。
 - Skill 页面进入、浏览器刷新和页面切换只扫描本地；只有用户点击“刷新远端”才创建异步网络任务
-- Skill `enabled` 控制实际 CLI/OMP 加载；关闭只移除 native projection，不删除本地 artifact
+- 关闭分发只移除该 CLI 的受管链接。中心库、其他 CLI 的链接和用户已有的完整目录都会保留。目标名称已被原生目录或外部链接占用时，面板显示原生或冲突状态。
 - 新下载 Skill 默认 `trust=needs_review`、`enabled=false`，审批前不会进入实际运行面
 - 所有扫描到的 Skill 默认登记为 `managed=true`；`managed` 不等于已启用
 - OMP 可将提示词同步为原生 prompt templates；MCP/Skill activation、trust 和 secret reference 由同一有效控制面管理
@@ -278,7 +278,7 @@ ctx omp start
 | OpenCode | `.opencode/AGENTS.md`（以平台 Manifest 为准） | `.opencode/skills/` | `.opencode/opencode.json` |
 | OMP | 无单独项目指令文件 | `.omp/skills/` | `.omp/mcp.json` |
 
-项目 Skill 关闭只移除该项目的 native projection，不删除 artifact；同名项目 Skill 优先于 inherited user Skill。
+关闭项目 Skill 只解除该项目的受管链接。已有的原生目录、用户创建的链接和中心库内容都会保留。同名项目 Skill 优先于 inherited user Skill。
 平台无法安全投影的 managed project Skill 返回 `projection: unsupported`，不伪造关闭成功。
 静态 MCP 环境变量、Headers 或凭据禁止写入项目 Git；项目 MCP 只允许环境变量引用或 secret reference。
 ### 配置管理
@@ -386,7 +386,7 @@ npm test
 
 - `ctx ui --host` 开启 LAN 访问后默认禁止远程写操作；只有显式设置 `CC_TOOL_ALLOW_REMOTE_WRITE=true` 才允许
 - Skill refresh 是异步网络任务；打开 Skill 面板、刷新浏览器和切换页面只扫描本地
-- Skill `enabled` 控制实际 CLI/OMP 加载；关闭不会删除 artifact；新远端 Skill 默认 needs_review/disabled
+- 远端 Skill 首次下载后需要审批。刷新会为变更的内容保存独立版本，已分发链接不会因中心库发布新版本而自动读到待审核内容。
 - MCP/Skill 的 secret 不写入 control manifest、项目 Git、任务状态、日志或 API 响应
 - 项目 native Skill/MCP 若平台无法安全表达开关，会返回 `projection: unsupported` 或 `external`，不伪造关闭成功
 

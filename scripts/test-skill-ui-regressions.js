@@ -8,8 +8,11 @@ function read(file) {
 }
 
 async function run() {
-  const skillCard = read('src/web/src/components/SkillCard.vue');
-  const detailModal = read('src/web/src/components/SkillDetailModal.vue');
+  const libraryPanel = read('src/web/src/components/SkillLibraryPanel.vue');
+  const libraryDrawer = read('src/web/src/components/SkillLibraryDrawer.vue');
+  const layout = read('src/web/src/components/Layout.vue');
+  const skillManager = read('src/web/src/views/SkillManager.vue');
+  const skillsApi = read('src/web/src/api/skills.js');
   const helperUrl = pathToFileURL(
     path.join(__dirname, '..', 'src/web/src/utils/skill-source.js')
   ).href;
@@ -33,18 +36,42 @@ async function run() {
   };
 
   assert(
-    skillCard.includes('canInstallSkill(skill)'),
-    'SkillCard 应允许 local-repo skill 在 UI 中可安装'
+    skillsApi.includes("'/skills/library'"),
+    'Skills API 应提供统一技能库读取接口'
+  );
+  assert(
+    skillsApi.includes("'/skills/distribution'"),
+    'Skills API 应提供按平台分发接口'
+  );
+  assert(
+    skillsApi.includes("scope: 'user'"),
+    '统一技能库接口应显式请求 user scope'
   );
 
   assert(
-    detailModal.includes('canInstallSkill(detail)'),
-    'SkillDetailModal 应允许 local-repo skill 在详情弹窗中安装'
+    libraryPanel.includes('getSkillLibrary') && libraryPanel.includes('setSkillDistribution'),
+    '技能库面板应消费统一技能库与分发接口'
+  );
+  assert(
+    libraryPanel.includes('targets') && libraryPanel.includes('skill.targets'),
+    '技能库面板应按行 targets 渲染每个 CLI 平台的分发开关'
+  );
+  assert(
+    libraryPanel.includes("status === 'native'") || libraryPanel.includes("'native'"),
+    '技能库面板应识别原生目录状态且不可关闭'
   );
 
   assert(
-    detailModal.includes('repoLocalPath: result.repoLocalPath || props.skill?.repoLocalPath'),
-    'SkillDetailModal 应保留 local-repo 的来源路径用于展示'
+    libraryDrawer.includes('SkillLibraryPanel'),
+    '全局技能库抽屉应复用统一技能库面板'
+  );
+  assert(
+    layout.includes('SkillLibraryDrawer') && layout.includes('Skills 技能库管理'),
+    '主界面应像 MCP 一样提供全局 Skills 技能库入口'
+  );
+  assert(
+    skillManager.includes('SkillLibraryPanel') && !skillManager.includes('SkillsPanel'),
+    '/skills 路由应展示统一技能库而不是单平台面板'
   );
 
   assert.strictEqual(canInstallSkill(localRepoSkill), true, 'local-repo skill 应可安装');

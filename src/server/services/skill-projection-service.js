@@ -2,26 +2,16 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { NATIVE_PATHS, PATHS } = require('../../config/paths');
 const { getOmpPaths } = require('../../platforms/drivers/omp/config');
 const { normalizeSafeRelativePath, resolveInsideRoot } = require('../../shared/config-artifact-paths');
 const { assertNoSymlinkComponents } = require('../../shared/project-config');
 
-const SUPPORTED_MODES = new Set(['native-copy', 'native-filter']);
+const SUPPORTED_MODES = new Set(['native-symlink']);
+const LEGACY_MODES = new Set(['native-copy', 'native-filter']);
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
-}
-
-function removePath(fsImpl, target) {
-  if (!fsImpl.existsSync(target)) return;
-  const stat = fsImpl.lstatSync(target);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    fsImpl.unlinkSync(target);
-    return;
-  }
-  fsImpl.rmSync(target, { recursive: true, force: true });
 }
 
 class SkillProjectionService {
@@ -109,9 +99,6 @@ class SkillProjectionService {
     if (capability.mode === 'unsupported') {
       return { capability, target: null, root: null };
     }
-    if (capability.mode !== 'native-copy') {
-      return { capability, target: null, root: null };
-    }
 
     const root = scope === 'project'
       ? (() => {
@@ -132,109 +119,271 @@ class SkillProjectionService {
     const target = resolveInsideRoot(root, safeDirectory, 'Skill target directory', {
       allowHiddenSegments: true
     });
-    assertNoSymlinkComponents(root, target, this.fs);
+    // The final component may be our managed symlink (or a foreign one we must
+    // inspect and preserve); only the parent chain must be symlink-free.
+    assertNoSymlinkComponents(root, path.dirname(target), this.fs);
     return { capability, target, root };
   }
 
-  _copyTree(source, destination) {
-    const sourceStat = this.fs.lstatSync(source);
-    if (sourceStat.isSymbolicLink()) throw new Error(`Skill artifact contains symlink: ${source}`);
-    if (sourceStat.isDirectory()) {
-      this.fs.mkdirSync(destination, { recursive: true });
-      assertNoSymlinkComponents(destination, destination, this.fs);
-      for (const entry of this.fs.readdirSync(source, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) throw new Error(`Skill artifact contains symlink: ${path.join(source, entry.name)}`);
-        this._copyTree(path.join(source, entry.name), path.join(destination, entry.name));
-      }
-      return;
+  _lstat(target) {
+    try {
+      return this.fs.lstatSync(target);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
     }
-    if (!sourceStat.isFile()) throw new Error(`Unsupported Skill artifact entry: ${source}`);
-    const parent = path.dirname(destination);
-    this.fs.mkdirSync(parent, { recursive: true });
-    assertNoSymlinkComponents(path.dirname(destination), destination, this.fs);
-    this.fs.copyFileSync(source, destination);
   }
 
-  _artifactRoot(entry) {
-    const root = entry.artifact?.root;
-    if (!root || !path.isAbsolute(root) || !this.fs.existsSync(root)) {
-      throw new Error('Skill artifact is not available');
+  _resolveLinkTarget(linkPath) {
+    let value;
+    try {
+      value = this.fs.readlinkSync(linkPath);
+    } catch {
+      return null;
     }
+    return path.isAbsolute(value)
+      ? path.resolve(value)
+      : path.resolve(path.dirname(linkPath), value);
+  }
+
+  _expectedArtifactRoot(entry) {
+    const root = entry?.artifact?.root;
+    if (typeof root !== 'string' || !root || !path.isAbsolute(root)) return null;
     const resolved = path.resolve(root);
     if (this.artifactRoot) {
-      this._assertNativeRoot(this.artifactRoot);
       const relative = path.relative(this.artifactRoot, resolved);
       if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-        throw new Error('Skill artifact root escapes the artifact store');
+        return null;
       }
-      assertNoSymlinkComponents(this.artifactRoot, resolved, this.fs);
-    }
-    const stat = this.fs.lstatSync(resolved);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw new Error('Skill artifact root is not a directory');
-    }
-    const skillMd = path.join(resolved, 'SKILL.md');
-    if (!this.fs.existsSync(skillMd) || this.fs.lstatSync(skillMd).isSymbolicLink()) {
-      throw new Error('Skill artifact must contain a root SKILL.md');
+      try {
+        assertNoSymlinkComponents(this.artifactRoot, resolved, this.fs);
+      } catch {
+        return null;
+      }
     }
     return resolved;
   }
 
-  _atomicCopy(source, target) {
-    const parent = path.dirname(target);
-    this.fs.mkdirSync(parent, { recursive: true });
-    const temp = `${target}.tmp-${process.pid}-${crypto.randomBytes(5).toString('hex')}`;
-    const backup = `${target}.bak-${process.pid}-${crypto.randomBytes(5).toString('hex')}`;
-    let movedExisting = false;
-    try {
-      assertNoSymlinkComponents(parent, parent, this.fs);
-      this._copyTree(source, temp);
-      if (this.fs.existsSync(target)) {
-        if (this.fs.lstatSync(target).isSymbolicLink()) throw new Error(`Skill projection target contains symlink: ${target}`);
-        this.fs.renameSync(target, backup);
-        movedExisting = true;
-      }
-      this.fs.renameSync(temp, target);
-      if (movedExisting) removePath(this.fs, backup);
-    } catch (error) {
-      removePath(this.fs, temp);
-      if (movedExisting && this.fs.existsSync(backup) && !this.fs.existsSync(target)) {
-        this.fs.renameSync(backup, target);
-      } else {
-        removePath(this.fs, backup);
-      }
-      throw error;
+  _assertArtifactReady(entry) {
+    const root = this._expectedArtifactRoot(entry);
+    if (!root) throw new Error('Skill artifact is not available');
+    if (!this.fs.existsSync(root)) throw new Error('Skill artifact is not available');
+    const stat = this.fs.lstatSync(root);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('Skill artifact root is not a directory');
     }
-    return target;
+    const skillMd = path.join(root, 'SKILL.md');
+    if (!this.fs.existsSync(skillMd) || this.fs.lstatSync(skillMd).isSymbolicLink()) {
+      throw new Error('Skill artifact must contain a root SKILL.md');
+    }
+    return root;
+  }
+
+  _managedLinkReceipt(entry) {
+    const receipt = entry?.projection?.managedLink;
+    if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return null;
+    if (typeof receipt.target !== 'string' || !receipt.target) return null;
+    if (typeof receipt.artifactRoot !== 'string' || !receipt.artifactRoot) return null;
+    return receipt;
+  }
+
+  _managedLinkReceiptFor(entry, target, artifactRoot) {
+    if (!artifactRoot) return null;
+    const receipt = this._managedLinkReceipt(entry);
+    if (!receipt) return null;
+    if (path.resolve(receipt.target) !== path.resolve(target)) return null;
+    if (path.resolve(receipt.artifactRoot) !== path.resolve(artifactRoot)) return null;
+    return receipt;
+  }
+
+  _isOwnedLink(entry, target, expectedRoot) {
+    if (!expectedRoot) return false;
+    if (!this._managedLinkReceiptFor(entry, target, expectedRoot)) return false;
+    const stat = this._lstat(target);
+    if (!stat || !stat.isSymbolicLink()) return false;
+    const linked = this._resolveLinkTarget(target);
+    if (!linked) return false;
+    // Only a direct target match counts; never follow an indirect symlink chain.
+    return linked === path.resolve(expectedRoot);
+  }
+
+  _newManagedLinkReceipt(target, artifactRoot) {
+    return {
+      target: path.resolve(target),
+      artifactRoot: path.resolve(artifactRoot),
+      createdAt: Date.now()
+    };
+  }
+
+  _projectionBase(entry) {
+    return entry?.projection && typeof entry.projection === 'object'
+      ? clone(entry.projection)
+      : {};
+  }
+
+  _unsupported(entry, capability) {
+    return {
+      ...this._projectionBase(entry),
+      mode: 'unsupported',
+      state: 'unsupported',
+      status: 'unsupported',
+      managedLink: null,
+      requiresRestart: false,
+      format: capability?.format || null
+    };
+  }
+
+  _conflict(entry, capability, target, conflictWith, expectedRoot = null) {
+    return {
+      ...this._projectionBase(entry),
+      mode: capability.mode,
+      state: 'conflict',
+      status: 'conflict',
+      path: target,
+      artifactRoot: expectedRoot,
+      managedLink: null,
+      conflictWith,
+      updatedAt: Date.now(),
+      requiresRestart: false
+    };
+  }
+
+  _nativeConflictTarget(entry) {
+    return LEGACY_MODES.has(entry?.projection?.mode)
+      ? 'legacy-copy'
+      : 'native-directory';
+  }
+
+  _inspectTarget(entry, { capability, target }, expectedRoot) {
+    const stat = target ? this._lstat(target) : null;
+    if (!stat) {
+      return {
+        mode: capability.mode,
+        state: 'disabled',
+        status: 'disabled',
+        path: target,
+        sourceKey: entry.sourceKey || null,
+        artifactRoot: expectedRoot,
+        owned: false
+      };
+    }
+    if (stat.isSymbolicLink()) {
+      const owned = this._isOwnedLink(entry, target, expectedRoot);
+      return {
+        mode: capability.mode,
+        state: owned ? 'enabled' : 'conflict',
+        status: owned ? 'enabled' : 'conflict',
+        path: target,
+        sourceKey: entry.sourceKey || null,
+        artifactRoot: expectedRoot,
+        owned,
+        ...(owned ? {} : { conflictWith: 'foreign-link' })
+      };
+    }
+    return {
+      mode: capability.mode,
+      state: 'native',
+      status: 'native',
+      path: target,
+      sourceKey: entry.sourceKey || null,
+      artifactRoot: expectedRoot,
+      owned: false,
+      conflictWith: this._nativeConflictTarget(entry)
+    };
+  }
+
+  /**
+   * Read-only filesystem truth for a projected Skill target.
+   * Never mutates the filesystem; safe to call while listing.
+   */
+  inspect(entry) {
+    const sourceKey = entry?.sourceKey || null;
+    if (!entry || typeof entry !== 'object') {
+      return { mode: 'unsupported', state: 'unsupported', status: 'unsupported', path: null, sourceKey, artifactRoot: null, owned: false };
+    }
+    try {
+      const { capability, target } = this._targetPath(entry);
+      if (capability.mode === 'unsupported' || !target) {
+        return {
+          mode: 'unsupported',
+          state: 'unsupported',
+          status: 'unsupported',
+          path: null,
+          sourceKey,
+          artifactRoot: this._expectedArtifactRoot(entry),
+          owned: false
+        };
+      }
+      return this._inspectTarget(entry, { capability, target }, this._expectedArtifactRoot(entry));
+    } catch (error) {
+      return {
+        mode: 'unsupported',
+        state: 'unsupported',
+        status: 'unsupported',
+        path: null,
+        sourceKey,
+        artifactRoot: null,
+        owned: false,
+        error: error.message
+      };
+    }
   }
 
   enable(entry) {
-    if (entry?.protected || entry?.projection?.mode === 'unsupported') {
-      return { ...(entry?.projection || {}), mode: 'unsupported', state: 'unsupported', status: 'unsupported', requiresRestart: false };
+    if (entry?.protected) {
+      return this._unsupported(entry, null);
     }
-    const { capability, target } = this._targetPath(entry);
-    if (capability.mode === 'unsupported') {
-      return { ...(entry.projection || {}), mode: 'unsupported', state: 'unsupported', status: 'unsupported', requiresRestart: false };
+    const { capability, target, root } = this._targetPath(entry);
+    if (capability.mode === 'unsupported' || !target) {
+      return this._unsupported(entry, capability);
     }
-    if (capability.mode !== 'native-copy') {
-      return { ...(entry.projection || {}), mode: capability.mode, state: 'unsupported', status: 'unsupported', requiresRestart: false };
+    const expectedRoot = this._expectedArtifactRoot(entry);
+    const existing = this._lstat(target);
+    if (existing) {
+      if (existing.isSymbolicLink() && this._isOwnedLink(entry, target, expectedRoot)) {
+        return {
+          ...this._projectionBase(entry),
+          mode: capability.mode,
+          state: 'enabled',
+          status: 'enabled',
+          path: target,
+          artifactRoot: expectedRoot,
+          managedLink: this._managedLinkReceiptFor(entry, target, expectedRoot),
+          sourceKey: entry.sourceKey || null,
+          requiresRestart: false
+        };
+      }
+      return this._conflict(
+        entry,
+        capability,
+        target,
+        existing.isSymbolicLink() ? 'foreign-link' : this._nativeConflictTarget(entry),
+        expectedRoot
+      );
     }
-    if (this.fs.existsSync(target) && entry.projection?.sourceKey !== entry.sourceKey) {
-      return {
-        ...(entry.projection || {}),
-        state: 'conflict',
-        status: 'conflict',
-        conflictWith: entry.projection?.sourceKey || 'unknown'
-      };
+
+    const artifactRoot = this._assertArtifactReady(entry);
+    this._assertNativeRoot(root);
+    this.fs.mkdirSync(root, { recursive: true });
+    this._assertNativeRoot(root);
+    this.fs.mkdirSync(path.dirname(target), { recursive: true });
+    assertNoSymlinkComponents(root, path.dirname(target), this.fs);
+    assertNoSymlinkComponents(root, target, this.fs);
+    try {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      this.fs.symlinkSync(artifactRoot, target, linkType);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      return this._conflict(entry, capability, target, 'foreign-link', expectedRoot);
     }
-    const source = this._artifactRoot(entry);
-    this._atomicCopy(source, target);
     return {
-      ...(entry.projection || {}),
+      ...this._projectionBase(entry),
       mode: capability.mode,
       state: 'enabled',
       status: 'enabled',
       path: target,
+      artifactRoot,
+      managedLink: this._newManagedLinkReceipt(target, artifactRoot),
       sourceKey: entry.sourceKey || null,
       updatedAt: Date.now(),
       requiresRestart: true
@@ -242,33 +391,43 @@ class SkillProjectionService {
   }
 
   disable(entry) {
-    if (entry?.protected || entry?.projection?.mode === 'unsupported') {
-      return { ...(entry?.projection || {}), mode: 'unsupported', state: 'unsupported', status: 'unsupported', requiresRestart: false };
+    if (entry?.protected) {
+      return this._unsupported(entry, null);
     }
     const { capability, target } = this._targetPath(entry);
-    if (capability.mode === 'unsupported') {
-      return { ...(entry.projection || {}), mode: 'unsupported', state: 'unsupported', status: 'unsupported', requiresRestart: false };
+    if (capability.mode === 'unsupported' || !target) {
+      return this._unsupported(entry, capability);
     }
-    if (capability.mode !== 'native-copy') {
-      return { ...(entry.projection || {}), mode: capability.mode, state: 'unsupported', status: 'unsupported', requiresRestart: false };
-    }
-    if (this.fs.existsSync(target) && entry.projection?.sourceKey !== entry.sourceKey) {
+    const expectedRoot = this._expectedArtifactRoot(entry);
+    const existing = this._lstat(target);
+    if (!existing) {
       return {
-        ...(entry.projection || {}),
-        state: 'conflict',
-        status: 'conflict',
-        conflictWith: entry.projection?.sourceKey || 'unknown'
+        ...this._projectionBase(entry),
+        mode: capability.mode,
+        state: 'disabled',
+        status: 'disabled',
+        path: target,
+        artifactRoot: expectedRoot,
+        managedLink: null,
+        sourceKey: entry.sourceKey || null,
+        requiresRestart: false
       };
     }
-    if (this.fs.existsSync(target)) {
-      if (this.fs.lstatSync(target).isSymbolicLink()) throw new Error(`Skill projection target contains symlink: ${target}`);
-      removePath(this.fs, target);
+    if (!existing.isSymbolicLink()) {
+      return this._conflict(entry, capability, target, this._nativeConflictTarget(entry), expectedRoot);
     }
+    if (!this._isOwnedLink(entry, target, expectedRoot)) {
+      return this._conflict(entry, capability, target, 'foreign-link', expectedRoot);
+    }
+    this.fs.unlinkSync(target);
     return {
-      ...(entry.projection || {}),
+      ...this._projectionBase(entry),
       mode: capability.mode,
       state: 'disabled',
       status: 'disabled',
+      path: target,
+      artifactRoot: expectedRoot,
+      managedLink: null,
       sourceKey: entry.sourceKey || null,
       updatedAt: Date.now(),
       requiresRestart: true
@@ -298,6 +457,14 @@ class SkillProjectionService {
           results.push({ controlKey: entry.controlKey, status: 'unsupported' });
           continue;
         }
+        if (projection.status === 'conflict' || projection.state === 'conflict') {
+          results.push({
+            controlKey: entry.controlKey,
+            status: 'conflict',
+            conflictWith: projection.conflictWith || 'unknown'
+          });
+          continue;
+        }
         targets.set(targetKey, entry.controlKey);
         results.push({ controlKey: entry.controlKey, projection });
       } catch (error) {
@@ -309,5 +476,7 @@ class SkillProjectionService {
 }
 
 module.exports = {
-  SkillProjectionService
+  SkillProjectionService,
+  SUPPORTED_MODES,
+  LEGACY_MODES
 };

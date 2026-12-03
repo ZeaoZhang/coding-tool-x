@@ -6,7 +6,6 @@ const toml = require('toml');
 let testDir;
 let configsDir;
 let codexConfigPath;
-let convertSkillToCodexMock;
 let convertCommandToCodexMock;
 let convertCommandToGeminiMock;
 let ConfigSyncManager;
@@ -21,10 +20,6 @@ beforeEach(() => {
   configsDir = path.join(testDir, '.cc-tool', 'configs');
   codexConfigPath = path.join(testDir, '.codex', 'config.toml');
 
-  convertSkillToCodexMock = vi.fn((content) => ({
-    content: `${content}\n# converted`,
-    warnings: ['skill warning']
-  }));
   convertCommandToCodexMock = vi.fn((content) => ({
     content: `${content}\n# prompt`,
     warnings: ['command warning']
@@ -79,7 +74,6 @@ beforeEach(() => {
     filename: converterPath,
     loaded: true,
     exports: {
-      convertSkillToCodex: convertSkillToCodexMock,
       convertCommandToCodex: convertCommandToCodexMock,
       convertCommandToGemini: convertCommandToGeminiMock
     }
@@ -122,36 +116,6 @@ describe('ConfigSyncManager direct sync helpers', () => {
     expect(fs.existsSync(path.join(testDir, '.claude', 'commands', 'nested'))).toBe(false);
   });
 
-  test('syncToClaude accepts a validated controlled artifact source path', () => {
-    const sourceDir = path.join(testDir, '.cc-tool', 'skill-artifacts', 'claude', 'override');
-    writeFile(path.join(sourceDir, 'SKILL.md'), '# Controlled artifact');
-    const manager = new ConfigSyncManager();
-
-    const result = manager.syncToClaude('skills', 'override', sourceDir);
-
-    expect(result.success).toBe(true);
-    expect(fs.readFileSync(path.join(testDir, 'custom-claude', 'skills', 'override', 'SKILL.md'), 'utf8'))
-      .toBe('# Controlled artifact');
-  });
-
-  test('syncToCodex converts skills and preserves non-text files', () => {
-    writeFile(path.join(configsDir, 'skills', 'review-skill', 'SKILL.md'), '# Skill');
-    fs.mkdirSync(path.join(configsDir, 'skills', 'review-skill'), { recursive: true });
-    fs.writeFileSync(path.join(configsDir, 'skills', 'review-skill', 'icon.bin'), Buffer.from([1, 2, 3]));
-    const manager = new ConfigSyncManager();
-
-    const result = manager.syncToCodex('skills', 'review-skill');
-    const targetDir = path.join(testDir, '.codex', 'skills', 'review-skill');
-
-    expect(result).toEqual({
-      success: true,
-      target: targetDir,
-      warnings: ['skill warning']
-    });
-    expect(convertSkillToCodexMock).toHaveBeenCalled();
-    expect(fs.readFileSync(path.join(targetDir, 'SKILL.md'), 'utf8')).toContain('# converted');
-    expect(fs.readFileSync(path.join(targetDir, 'icon.bin'))).toEqual(Buffer.from([1, 2, 3]));
-  });
 
   test('syncToCodex and removeFromCodex manage agent config.toml entries and managed config files', () => {
     writeFile(
@@ -213,27 +177,22 @@ describe('ConfigSyncManager direct sync helpers', () => {
     expect(fs.existsSync(agentTarget)).toBe(false);
   });
 
-  test('syncToOmp maps skills, commands, and plugins while skipping native agents', () => {
-    writeFile(path.join(configsDir, 'skills', 'review-skill', 'SKILL.md'), '# Skill');
+  test('syncToOmp maps commands and plugins while skipping native agents', () => {
     writeFile(path.join(configsDir, 'commands', 'team', 'review.md'), 'Review this');
     writeFile(path.join(configsDir, 'plugins', 'demo-extension', 'index.ts'), 'export default {}');
     writeFile(path.join(configsDir, 'agents', 'reviewer.md'), '# Agent');
     const manager = new ConfigSyncManager();
 
-    const skillResult = manager.syncToOmp('skills', 'review-skill');
     const commandResult = manager.syncToOmp('commands', 'team/review.md');
     const pluginResult = manager.syncToOmp('plugins', 'demo-extension');
     const agentResult = manager.syncToOmp('agents', 'reviewer.md');
 
-    const skillTarget = path.join(testDir, '.omp', 'agent', 'skills', 'review-skill');
     const commandTarget = path.join(testDir, '.omp', 'agent', 'commands', 'team', 'review.md');
     const pluginTarget = path.join(testDir, '.omp', 'agent', 'extensions', 'demo-extension');
 
-    expect(skillResult).toEqual({ success: true, target: skillTarget });
     expect(commandResult).toEqual({ success: true, target: commandTarget });
     expect(pluginResult).toEqual({ success: true, target: pluginTarget });
     expect(agentResult).toEqual({ success: true, skipped: true, reason: 'Not supported natively by OMP' });
-    expect(fs.readFileSync(path.join(skillTarget, 'SKILL.md'), 'utf8')).toBe('# Skill');
     expect(fs.readFileSync(commandTarget, 'utf8')).toBe('Review this');
     expect(fs.readFileSync(path.join(pluginTarget, 'index.ts'), 'utf8')).toBe('export default {}');
 

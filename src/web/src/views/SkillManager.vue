@@ -1,7 +1,7 @@
 <template>
   <div class="skill-manager">
     <n-card title="Skills 技能管理" :bordered="false">
-      <SkillsPanel :in-drawer="false" :hide-back="true" :platform="platform" />
+      <SkillLibraryPanel :in-drawer="false" :hide-back="true" :platform="platform" />
     </n-card>
   </div>
 </template>
@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { NCard } from 'naive-ui'
-import SkillsPanel from '../components/SkillsPanel.vue'
+import SkillLibraryPanel from '../components/SkillLibraryPanel.vue'
 import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 
 const route = useRoute()

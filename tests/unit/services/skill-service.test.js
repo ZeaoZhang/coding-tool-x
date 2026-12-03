@@ -260,7 +260,7 @@ describe('SkillService.getRepos / addRepo / removeRepo', () => {
     expect(updated.some(r => r.owner === 'rm-owner' && r.name === 'rm-repo')).toBe(false);
   });
 
-  it('marks removed repo artifacts orphaned without deleting their content', () => {
+  it('marks removed repo artifacts orphaned and preserves a legacy native-copy directory', () => {
     const { SkillService } = require('../../../src/server/services/skill-service');
     const svc = new SkillService('claude');
     const [repo] = svc.addRepo({
@@ -303,7 +303,12 @@ describe('SkillService.getRepos / addRepo / removeRepo', () => {
       sourceKey,
       format: 'claude-skill-v1'
     })).toEqual(expect.objectContaining({ state: 'orphaned', contentHash: expect.any(String) }));
-    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.existsSync(target)).toBe(true);
+    expect(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toBe('# Orphan');
+    expect(svc.controlService.getSkill(controlKey, { scope: 'user' })).toEqual(expect.objectContaining({
+      enabled: false,
+      projection: expect.objectContaining({ status: 'conflict' })
+    }));
   });
 
   it('removeRepo is a no-op when repo does not exist', () => {
@@ -994,6 +999,101 @@ describe('SkillService file operations', () => {
     expect(() => svc.updateSkillFile('.system/skill-installer', 'README.md', 'x')).toThrow(/系统技能/);
     expect(fs.existsSync(path.join(systemSkillDir, 'SKILL.md'))).toBe(true);
   });
+
+  it('reads a managed projection symlink from the canonical artifact and blocks writes through it', () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    const sourceKey = 'repo:local:managed-read';
+    const artifact = svc.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey,
+      format: 'claude-skill-v1',
+      files: [
+        { relativePath: 'SKILL.md', content: '# Managed' },
+        { relativePath: 'scripts/run.sh', content: '#!/bin/sh\ntrue', mode: 0o755 }
+      ],
+      metadata: { name: 'managed-read', directory: 'managed-read' }
+    });
+    const controlKey = `skill:claude:user:user:${sourceKey}`;
+    svc.controlService.registerSkill({
+      kind: 'skill',
+      controlKey,
+      platform: 'claude',
+      scope: 'user',
+      sourceKey,
+      targetDirectory: 'managed-read',
+      artifact: { ...artifact, state: 'ready' },
+      enabled: false,
+      trust: 'approved',
+      projection: { mode: 'native-symlink', state: 'disabled', sourceKey }
+    });
+    svc.controlService.setSkillEnabled({ controlKey, scope: 'user', enabled: true });
+    const target = path.join(svc.installDir, 'managed-read');
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+
+    expect(svc.getSkillFiles('managed-read')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'scripts/run.sh', isDirectory: false })
+    ]));
+    expect(svc.getSkillFileContent('managed-read', 'SKILL.md').content).toBe('# Managed');
+    expect(() => svc.updateSkillFile('managed-read', 'SKILL.md', 'hacked')).toThrow(/symlink/i);
+    expect(fs.readFileSync(path.join(artifact.root, 'SKILL.md'), 'utf8')).toBe('# Managed');
+  });
+
+  it('rejects reads through an unmanaged skill directory symlink', () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    const outside = path.join(testDir, 'outside-skill');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'SKILL.md'), '# Outside');
+    fs.symlinkSync(outside, path.join(svc.installDir, 'foreign-link'), 'dir');
+
+    expect(() => svc.getSkillFiles('foreign-link')).toThrow(/not a managed artifact/i);
+    expect(() => svc.getSkillFileContent('foreign-link', 'SKILL.md')).toThrow(/not a managed artifact/i);
+    expect(fs.readFileSync(path.join(outside, 'SKILL.md'), 'utf8')).toBe('# Outside');
+  });
+
+  it('preserves executable modes when materializing local Skill artifacts', async () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    const skillDir = path.join(svc.storageDir, 'executable');
+    fs.mkdirSync(path.join(skillDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Executable');
+    fs.writeFileSync(path.join(skillDir, 'scripts', 'run.sh'), '#!/bin/sh\ntrue');
+    fs.chmodSync(path.join(skillDir, 'scripts', 'run.sh'), 0o755);
+
+    const snapshot = await svc.scanSkills({ scope: 'user' });
+    const skill = snapshot.skills.find(item => item.directory === 'executable');
+    const script = path.join(skill.artifact.root, 'scripts', 'run.sh');
+
+    expect(fs.statSync(script).mode & 0o777).toBe(0o755);
+  });
+
+  it('preserves Git executable modes from repository trees', async () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    svc.fetchSkillFileContent = vi.fn(async (repo, file) => (
+      file.path.endsWith('SKILL.md') ? '---\nname: git-skill\n---\nBody' : '#!/bin/sh\ntrue'
+    ));
+    const repo = {
+      id: 'github:https://github.com::owner/repo::main::',
+      provider: 'github',
+      host: 'https://github.com',
+      owner: 'owner',
+      name: 'repo',
+      branch: 'main',
+      directory: ''
+    };
+
+    const bundles = await svc._fetchGitSkillBundles(repo, [
+      { type: 'blob', path: 'skills/git-skill/SKILL.md', mode: '100644' },
+      { type: 'blob', path: 'skills/git-skill/scripts/run.sh', mode: '100755' }
+    ]);
+    const [bundle] = bundles;
+
+    expect(bundle.files.find(file => file.relativePath === 'scripts/run.sh')).toEqual(
+      expect.objectContaining({ mode: 0o755 })
+    );
+  });
 });
 
 describe('SkillService cache scheduling', () => {
@@ -1342,7 +1442,7 @@ describe('SkillService scan-only control surface', () => {
     expect(updated.enabled).toBe(false);
     expect(fs.existsSync(path.join(svc.installDir, 'mutable'))).toBe(false);
   });
-  it('takes ownership of a native target through its artifact and disables it safely', async () => {
+  it('protects a discovered native directory when disabling its managed entry', async () => {
     const { SkillService } = require('../../../src/server/services/skill-service');
     const svc = new SkillService('claude');
     const skillDir = path.join(svc.installDir, 'kept-artifact');
@@ -1359,10 +1459,128 @@ describe('SkillService scan-only control surface', () => {
       enabled: false
     });
 
-    expect(result.enabled).toBe(false);
-    expect(result.projection.state).toBe('disabled');
+    expect(result.status).toBe('conflict');
+    expect(result.enabled).toBe(true);
+    expect(result.projection.state).toBe('conflict');
     expect(fs.existsSync(artifactRoot)).toBe(true);
-    expect(fs.existsSync(skillDir)).toBe(false);
+    expect(fs.lstatSync(skillDir).isDirectory()).toBe(true);
+    expect(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')).toContain('Body');
+  });
+  it('enables and disables a distributed Skill through a symlink', async () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    const sourceKey = 'repo:local:symlink-demo';
+    const artifact = svc.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey,
+      format: 'claude-skill-v1',
+      files: [{ relativePath: 'SKILL.md', content: '---\nname: symlink-demo\n---\nBody' }],
+      metadata: { name: 'symlink-demo', directory: 'symlink-demo' }
+    });
+    const controlKey = `skill:claude:user:user:${sourceKey}`;
+    svc.controlService.registerSkill({
+      kind: 'skill',
+      controlKey,
+      platform: 'claude',
+      scope: 'user',
+      sourceKey,
+      targetDirectory: 'symlink-demo',
+      artifact: { ...artifact, state: 'ready' },
+      enabled: false,
+      trust: 'approved',
+      projection: { mode: 'native-symlink', state: 'disabled', sourceKey }
+    });
+
+    const enabled = svc.controlService.setSkillEnabled({
+      controlKey,
+      scope: 'user',
+      enabled: true
+    });
+    const target = path.join(svc.installDir, 'symlink-demo');
+    expect(enabled.enabled).toBe(true);
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(target)).toBe(artifact.root);
+
+    const disabled = svc.controlService.setSkillEnabled({
+      controlKey,
+      scope: 'user',
+      enabled: false
+    });
+    expect(disabled.enabled).toBe(false);
+    expect(fs.lstatSync(target, { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.existsSync(path.join(artifact.root, 'SKILL.md'))).toBe(true);
+  });
+  it('does not reimport its own projected symlink during discovery', async () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    const sourceKey = 'repo:local:projected';
+    const artifact = svc.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey,
+      format: 'claude-skill-v1',
+      files: [{ relativePath: 'SKILL.md', content: '---\nname: projected\n---\nBody' }],
+      metadata: { name: 'projected', directory: 'projected' }
+    });
+    const target = path.join(svc.installDir, 'projected');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.symlinkSync(artifact.root, target, 'dir');
+
+    const result = await svc.scanSkills({ scope: 'user' });
+    const matches = result.skills.filter(skill => skill.directory === 'projected');
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0].sourceProvider).not.toBe('native');
+    expect(matches[0].artifact?.root).toBe(artifact.root);
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+  });
+  it('enables a project-scoped distributed Skill through the project canonical root', async () => {
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const svc = new SkillService('claude');
+    const projectRoot = path.join(testDir, 'project-symlink');
+    fs.mkdirSync(projectRoot, { recursive: true });
+    const projectPath = fs.realpathSync(projectRoot);
+    const sourceKey = 'repo:local:project-demo';
+    const artifact = svc.artifactStore.publishSkill({
+      platform: 'claude',
+      sourceKey,
+      format: 'claude-skill-v1',
+      files: [{ relativePath: 'SKILL.md', content: '---\nname: project-demo\n---\nBody' }],
+      metadata: { name: 'project-demo', directory: 'project-demo' }
+    });
+    const controlKey = `skill:claude:project:${projectPath}:${sourceKey}`;
+    svc.controlService.registerSkill({
+      kind: 'skill',
+      controlKey,
+      platform: 'claude',
+      scope: 'project',
+      projectPath,
+      sourceKey,
+      targetDirectory: 'project-demo',
+      artifact: { ...artifact, state: 'ready' },
+      enabled: false,
+      trust: 'approved',
+      projection: { mode: 'native-symlink', state: 'disabled', sourceKey }
+    });
+
+    const enabled = svc.controlService.setSkillEnabled({
+      controlKey,
+      scope: 'project',
+      projectPath,
+      enabled: true
+    });
+    const target = path.join(projectPath, '.claude', 'skills', 'project-demo');
+    expect(enabled.enabled).toBe(true);
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(target)).toBe(artifact.root);
+
+    expect(svc.controlService.setSkillEnabled({
+      controlKey,
+      scope: 'project',
+      projectPath,
+      enabled: false
+    }).enabled).toBe(false);
+    expect(fs.lstatSync(target, { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.existsSync(path.join(artifact.root, 'SKILL.md'))).toBe(true);
   });
   it('keeps project-local artifacts isolated by canonical project path', async () => {
     const { SkillService } = require('../../../src/server/services/skill-service');

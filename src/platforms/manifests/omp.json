@@ -43,11 +43,11 @@
   },
   "skillActivation": {
     "user": {
-      "mode": "native-copy",
+      "mode": "native-symlink",
       "format": "omp-skill-v1"
     },
     "project": {
-      "mode": "native-copy",
+      "mode": "native-symlink",
       "format": "omp-skill-v1"
     }
   },

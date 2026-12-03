@@ -149,6 +149,13 @@
           @click="showMcpDrawer = true"
         />
 
+        <!-- Skills Library Button -->
+        <HeaderButton
+          :icon="ExtensionPuzzleOutline"
+          tooltip="Skills 技能库管理"
+          @click="showSkillLibraryDrawer = true"
+        />
+
 
         <HeaderButton
           :icon="SettingsOutline"
@@ -215,6 +222,9 @@
 
     <!-- MCP Drawer -->
     <McpDrawer v-model:visible="showMcpDrawer" />
+
+    <!-- Skill Library Drawer -->
+    <SkillLibraryDrawer v-model:visible="showSkillLibraryDrawer" :platform="currentChannel || ''" />
 
     <!-- Prompts Drawer -->
     <PromptsDrawer v-model:visible="showPromptsDrawer" />
@@ -427,13 +437,14 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { NTooltip, NSwitch, NSpin, NModal, NIcon, NText, NInput, NButton, NSpace, NDropdown } from 'naive-ui'
-import { ServerOutline, MoonOutline, SunnyOutline, SettingsOutline, HomeOutline, BookmarkOutline, ChatboxOutline, WarningOutline, FolderOpenOutline, StatsChartOutline, EllipsisHorizontal } from '@vicons/ionicons5'
+import { ServerOutline, ExtensionPuzzleOutline, MoonOutline, SunnyOutline, SettingsOutline, HomeOutline, BookmarkOutline, ChatboxOutline, WarningOutline, FolderOpenOutline, StatsChartOutline, EllipsisHorizontal } from '@vicons/ionicons5'
 import RightPanel from './RightPanel.vue'
 import RecentSessionsDrawer from './RecentSessionsDrawer.vue'
 import FavoritesDrawer from './FavoritesDrawer.vue'
 import ChatHistoryDrawer from './ChatHistoryDrawer.vue'
 import SettingsDrawer from './SettingsDrawer.vue'
 import McpDrawer from './McpDrawer.vue'
+import SkillLibraryDrawer from './SkillLibraryDrawer.vue'
 import PromptsDrawer from './PromptsDrawer.vue'
 import SpeedTestDrawer from './SpeedTestDrawer.vue'
 import GatewayConvertDrawer from './GatewayConvertDrawer.vue'
@@ -513,6 +524,7 @@ const showRecentDrawer = ref(false)
 const showFavoritesDrawer = ref(false)
 const showSettingsDrawer = ref(false)
 const showMcpDrawer = ref(false)
+const showSkillLibraryDrawer = ref(false)
 const showPromptsDrawer = ref(false)
 const showSpeedTestDrawer = ref(false)
 const showGatewayConvertDrawer = ref(false)
@@ -1253,10 +1265,11 @@ function handleViewHistoryFromFavorites({ session, channel }) {
 }
 
 @media (max-width: 640px) {
-  .header { height: 54px; padding: 6px 8px; }
-  .main-container { height: calc(100vh - 54px); }
+  .header { height: auto; padding: 6px 8px; display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 4px; }
+  .header-actions { grid-column: 1 / -1; justify-self: center; max-width: 100%; box-sizing: border-box; overflow-x: auto; }
+  .main-container { flex: 1; min-height: 0; }
   .title-group { display: none; }
-  .nav-tabs { margin-left: 8px; flex: 1; justify-content: center; }
+  .nav-tabs { margin-left: 8px; min-width: 0; overflow-x: auto; justify-content: flex-start; }
   .nav-tab { padding: 4px 6px; flex-direction: column; gap: 2px; }
   .nav-label { font-size: 10px; }
 }

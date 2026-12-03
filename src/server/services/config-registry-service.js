@@ -288,7 +288,7 @@ class ConfigRegistryService {
           enabled,
           trust: enabled ? 'approved' : (artifactState === 'missing' ? 'needs_review' : 'pending'),
           projection: {
-            mode: 'native-copy',
+            mode: 'native-symlink',
             state: enabled ? 'enabled' : 'disabled',
             sourceKey,
             path: null,

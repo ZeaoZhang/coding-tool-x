@@ -51,8 +51,8 @@ describe('EffectiveControlService', () => {
     service = new EffectiveControlService({
       store,
       projection: {
-        enable: vi.fn(async entry => ({ ...entry.projection, state: 'enabled' })),
-        disable: vi.fn(async entry => ({ ...entry.projection, state: 'disabled' }))
+        enable: vi.fn(entry => ({ ...entry.projection, state: 'enabled' })),
+        disable: vi.fn(entry => ({ ...entry.projection, state: 'disabled' }))
       }
     });
   });
@@ -216,5 +216,86 @@ describe('EffectiveControlService', () => {
       secretRefs: ['env:GITHUB_TOKEN'],
       env: { GITHUB_TOKEN: 'secret-value' }
     })).toThrow(/secret/i);
+  });
+
+  test('does not claim enabled after a refused symlink projection', () => {
+    service.projection.enable = vi.fn(entry => ({
+      ...entry.projection,
+      state: 'conflict',
+      status: 'conflict',
+      conflictWith: 'native-directory'
+    }));
+    const entry = makeSkillEntry('user', 'native-target');
+    service.registerSkill(entry);
+
+    const result = service.setSkillEnabled({
+      controlKey: entry.controlKey,
+      scope: 'user',
+      enabled: true
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'conflict',
+      enabled: false,
+      projection: expect.objectContaining({ conflictWith: 'native-directory' })
+    }));
+    expect(service.getSkill(entry.controlKey, { scope: 'user' })).toEqual(expect.objectContaining({
+      enabled: false,
+      projection: expect.objectContaining({ state: 'conflict' })
+    }));
+  });
+
+  test('keeps activation truth and reports conflict when a legacy target cannot be unlinked', () => {
+    service.projection.disable = vi.fn(entry => ({
+      ...entry.projection,
+      state: 'conflict',
+      status: 'conflict',
+      conflictWith: 'legacy-copy'
+    }));
+    const entry = makeSkillEntry('user', 'legacy-target', {
+      sourceKey: 'native:claude:legacy-target',
+      projection: { mode: 'native-copy', state: 'enabled', sourceKey: 'native:claude:legacy-target' }
+    });
+    service.registerSkill(entry);
+
+    const result = service.setSkillEnabled({
+      controlKey: entry.controlKey,
+      scope: 'user',
+      enabled: false
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'conflict',
+      enabled: true,
+      projection: expect.objectContaining({ conflictWith: 'legacy-copy' })
+    }));
+    expect(result.lastError).toMatch(/conflict/i);
+    expect(service.getSkill(entry.controlKey, { scope: 'user' })).toEqual(expect.objectContaining({
+      enabled: true,
+      projection: expect.objectContaining({ mode: 'native-copy', state: 'conflict' })
+    }));
+  });
+
+  test('preserves distribution markers inside source and projection objects', () => {
+    const entry = makeSkillEntry('user', 'distributed', {
+      source: {
+        kind: 'native',
+        repoId: null,
+        fullDirectory: 'distributed',
+        revision: null,
+        distributedFrom: 'skill:claude:user:user:repo:demo'
+      },
+      projection: {
+        mode: 'native-symlink',
+        state: 'disabled',
+        sourceKey: 'repo:demo',
+        distributionSourceControlKey: 'skill:claude:user:user:repo:demo'
+      }
+    });
+    service.registerSkill(entry);
+
+    const stored = service.getSkill(entry.controlKey, { scope: 'user' });
+    expect(stored.source.distributedFrom).toBe('skill:claude:user:user:repo:demo');
+    expect(stored.projection.distributionSourceControlKey).toBe('skill:claude:user:user:repo:demo');
   });
 });
