@@ -73,8 +73,8 @@
           v-for="platform in platformNavigation"
           :key="platform.key"
           class="nav-tab"
-          :class="{ active: currentChannel === platform.key }"
-          @click="router.push({ name: 'cli-projects', params: { platform: platform.key } })"
+          :class="{ active: currentChannel === platform.key || (currentRoute === 'skills' && route.query.platform === platform.key) }"
+          @click="openPlatform(platform)"
         >
           <n-icon :size="18" class="nav-icon">
             <component :is="platform.icon" />
@@ -504,6 +504,13 @@ const currentRoute = computed(() => route.name)
 const currentChannel = computed(() => getRoutePlatform(route) || null)
 const { enabledPlatforms } = useEnabledCliPlatforms()
 const platformNavigation = computed(() => buildPlatformNavigation(enabledPlatforms.value))
+
+function openPlatform(platform) {
+  if (!platform.capabilities.projects && enabledPlatforms.value.find(item => item.key === platform.key)?.resourceTypes?.skills) {
+    return router.push({ name: 'skills', query: { platform: platform.key } })
+  }
+  return router.push({ name: 'cli-projects', params: { platform: platform.key } })
+}
 const routeViewKey = computed(() => route.path)
 const showChannels = ref(true)
 const showLogs = ref(true)

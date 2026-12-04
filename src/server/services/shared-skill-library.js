@@ -28,8 +28,8 @@ function directLink(file, target) {
   return lstat(file)?.isSymbolicLink() && path.resolve(path.dirname(file), fs.readlinkSync(file)) === target;
 }
 
-function link(target, file) {
-  fs.symlinkSync(target, file, process.platform === 'win32' ? 'junction' : 'dir');
+function link(target, file, flat = false) {
+  fs.symlinkSync(target, file, flat ? 'file' : process.platform === 'win32' ? 'junction' : 'dir');
 }
 
 function problem(status, message, statusCode = 409) {
@@ -40,8 +40,8 @@ function digest(parts) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-function readSkill(root) {
-  const file = path.join(root, 'SKILL.md');
+function readSkill(root, flat = false) {
+  const file = flat ? root : path.join(root, 'SKILL.md');
   if (!lstat(file)?.isFile()) return null;
   const content = fs.readFileSync(file, 'utf8');
   const metadata = parseSkillContent(content);
@@ -52,13 +52,13 @@ function readSkill(root) {
   };
 }
 
-function scan(root, add) {
+function scan({ root, flatSkills }, add) {
   if (!directoryAt(root)) return;
   function visit(parent) {
     const entries = fs.readdirSync(parent, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      if (!entry.isDirectory() && !entry.isSymbolicLink() && !(flatSkills && entry.isFile())) continue;
       const file = path.join(parent, entry.name);
       let real;
       try {
@@ -67,22 +67,34 @@ function scan(root, add) {
         if (entry.isSymbolicLink() && error.code === 'ENOENT') continue;
         throw error;
       }
-      if (!fs.statSync(real).isDirectory()) continue;
-      const skill = readSkill(real);
-      if (skill) add({ name: skill.name, file, real, directory: path.relative(root, file).split(path.sep).join('/') });
-      else if (entry.isDirectory()) visit(file);
+      const stat = fs.statSync(real);
+      const flat = flatSkills && stat.isFile() && entry.name.endsWith('.md');
+      if (!flat && !stat.isDirectory()) continue;
+      const skill = readSkill(real, flat);
+      if (skill && (!flat || (skill.name && skill.description.trim()))) {
+        add({ name: skill.name, file, real, flat, directory: path.relative(root, file).split(path.sep).join('/') });
+      } else if (!flatSkills && entry.isDirectory()) {
+        visit(file);
+      }
     }
   }
   visit(root);
 }
 
-function snapshotTree(root, parts) {
-  for (const name of fs.readdirSync(root).sort()) {
-    const file = path.join(root, name);
-    const stat = fs.lstatSync(file, { bigint: true });
-    parts.push(name, String(stat.ino), String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs));
-    if (stat.isDirectory()) snapshotTree(file, parts);
+function snapshotTree(file, parts) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  parts.push(path.basename(file), String(stat.ino), String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs));
+  if (stat.isDirectory()) {
+    for (const name of fs.readdirSync(file).sort()) snapshotTree(path.join(file, name), parts);
   }
+}
+
+function locationDirectory(location) {
+  return typeof location === 'string' ? location : location.directory;
+}
+
+function locationTarget(root, flat) {
+  return flat ? path.join(root, 'SKILL.md') : root;
 }
 
 class SharedSkillLibrary {
@@ -137,15 +149,19 @@ class SharedSkillLibrary {
       }
     }
     for (const platform of platforms) {
-      scan(platform.root, candidate => {
+      scan(platform, candidate => {
         const relative = path.relative(this.root, candidate.file);
         if (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..') {
           throw new Error(`CLI Skill root overlaps ctx Skill storage: ${platform.root}`);
         }
-        const name = candidate.name || path.basename(candidate.directory);
+        const basename = path.basename(candidate.directory, candidate.flat ? '.md' : undefined);
+        const name = candidate.name || basename;
         const identity = name.toLowerCase();
         const existing = groups.get(identity);
-        if (existing?.entry && existing.candidates.has(candidate.real)) return;
+        if (existing?.entry) {
+          const centralized = [...existing.candidates.values()].find(item => !item.locations.length);
+          if (centralized && candidate.real === locationTarget(centralized.real, candidate.flat)) return;
+        }
         const group = existing || { name, candidates: new Map() };
         groups.set(identity, group);
         let version = group.candidates.get(candidate.real);
@@ -172,7 +188,8 @@ class SharedSkillLibrary {
         fingerprint.push(item.id, item.locations.map(location => [location.platform, location.file]));
         snapshotTree(item.real, fingerprint);
       }
-      let directory = group.entry?.directory || path.basename(candidates[0].directory);
+      const first = candidates[0];
+      let directory = group.entry?.directory || path.basename(first.directory, first.flat ? '.md' : undefined);
       if (!group.entry && usedDirectories.has(directory.toLowerCase())) {
         const base = directory;
         let suffix = 2;
@@ -215,7 +232,10 @@ class SharedSkillLibrary {
       for (const [group, version] of chosen) {
         if (version.locations.length === 0) continue;
         const staged = path.join(staging, group.directory);
-        fs.cpSync(version.real, staged, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        if (version.flat) fs.mkdirSync(staged);
+        fs.cpSync(version.real, locationTarget(staged, version.flat), {
+          recursive: !version.flat, errorOnExist: true, force: false, verbatimSymlinks: true
+        });
       }
       for (const [group, version] of chosen) {
         const target = path.join(this.skillsRoot, group.directory);
@@ -234,13 +254,14 @@ class SharedSkillLibrary {
             assertNoSymlinkComponents(location.root, path.dirname(location.file));
             if (!migratedFiles.has(location.file)) {
               this._backup(location.file, location.root, backups, undo);
-              link(target, location.file);
-              undo.push(() => { if (directLink(location.file, target)) fs.unlinkSync(location.file); });
+              const linked = locationTarget(target, location.flat);
+              link(linked, location.file, location.flat);
+              undo.push(() => { if (directLink(location.file, linked)) fs.unlinkSync(location.file); });
               migratedFiles.add(location.file);
             }
-            const directories = new Set(locations[location.platform] || []);
-            directories.add(location.directory);
-            locations[location.platform] = [...directories];
+            const directories = new Map((locations[location.platform] || []).map(item => [locationDirectory(item), item]));
+            directories.set(location.directory, location.flat ? { directory: location.directory, flat: true } : location.directory);
+            locations[location.platform] = [...directories.values()];
           }
         }
         skills.set(group.directory, { directory: group.directory, platform: version.platform, locations });
@@ -272,11 +293,11 @@ class SharedSkillLibrary {
   _targets(entry, platform) {
     const root = platform.root;
     directoryAt(root);
-    return (entry.locations[platform.key] || [entry.directory]).map(directory => {
-      const safe = normalizeSafeRelativePath(directory, 'Skill directory');
+    return (entry.locations[platform.key] || [entry.directory]).map(location => {
+      const safe = normalizeSafeRelativePath(locationDirectory(location), 'Skill directory');
       const file = path.join(root, safe);
       assertNoSymlinkComponents(root, path.dirname(file));
-      return file;
+      return { file, flat: location.flat === true };
     });
   }
 
@@ -284,8 +305,10 @@ class SharedSkillLibrary {
     try {
       const files = this._targets(entry, platform);
       const recorded = Object.hasOwn(entry.locations, platform.key);
-      if (recorded && files.some(file => directLink(file, target))) return { enabled: true, status: 'enabled' };
-      if (files.some(file => lstat(file))) return { enabled: false, status: 'conflict' };
+      if (recorded && files.some(({ file, flat }) => directLink(file, locationTarget(target, flat)))) {
+        return { enabled: true, status: 'enabled' };
+      }
+      if (files.some(({ file }) => lstat(file))) return { enabled: false, status: 'conflict' };
       return { enabled: false, status: 'disabled' };
     } catch {
       return { enabled: false, status: 'error' };
@@ -301,7 +324,7 @@ class SharedSkillLibrary {
       const platforms = this.platforms().filter(platform => !platformKey || platform.key === platformKey);
       for (const entry of state.skills) {
         for (const [platform, directories] of Object.entries(entry.locations)) {
-          for (const directory of directories) migrated.add(`${platform}\0${directory}`);
+          for (const location of directories) migrated.add(`${platform}\0${locationDirectory(location)}`);
         }
         const target = path.join(this.skillsRoot, entry.directory);
         const skill = directoryAt(target) && readSkill(target);
@@ -348,17 +371,18 @@ class SharedSkillLibrary {
     const recorded = Object.hasOwn(entry.locations, platformKey);
     const undo = [];
     try {
-      for (const file of files) {
+      for (const { file, flat } of files) {
+        const linked = locationTarget(target, flat);
         const existing = lstat(file);
-        const ownsLink = existing && recorded && directLink(file, target);
+        const ownsLink = existing && recorded && directLink(file, linked);
         if (enabled && existing && !ownsLink) throw problem('conflict', `Skill 目录已被占用: ${file}`);
         if (enabled && !existing) {
           fs.mkdirSync(path.dirname(file), { recursive: true });
-          link(target, file);
+          link(linked, file, flat);
           undo.push(() => fs.unlinkSync(file));
         } else if (!enabled && ownsLink) {
           fs.unlinkSync(file);
-          undo.push(() => link(target, file));
+          undo.push(() => link(linked, file, flat));
         }
       }
       if (enabled && !recorded) {

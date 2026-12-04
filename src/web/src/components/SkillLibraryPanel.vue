@@ -732,6 +732,26 @@ watch(operationPlatform, platform => {
 .library-target-control :deep(.n-switch),
 .library-target > .n-button { flex: none; }
 .library-target-label { font-size: 12px; }
+
+@media (max-width: 540px) {
+  .library-target {
+    flex: 1 1 0;
+    flex-direction: column;
+  }
+
+  .library-target-control {
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .library-target-label {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+}
+
 .skill-migration-modal { width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
 .migration-conflicts { display: grid; gap: 12px; max-height: 52vh; overflow: auto; }
 .migration-conflict { min-width: 0; border: 1px solid var(--border-primary); border-radius: 6px; }

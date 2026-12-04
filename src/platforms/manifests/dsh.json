@@ -1,0 +1,16 @@
+{
+  "key": "dsh",
+  "label": "DSH",
+  "title": "DeepSeek Harness",
+  "command": "dsh",
+  "iconToken": "terminal",
+  "defaultVisible": false,
+  "resourceTypes": {
+    "skills": true
+  },
+  "skillActivation": {
+    "user": { "mode": "native-symlink", "format": "dsh-skill-v1" },
+    "project": { "mode": "unsupported", "format": null }
+  },
+  "capabilities": {}
+}

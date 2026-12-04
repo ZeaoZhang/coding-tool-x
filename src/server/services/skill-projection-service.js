@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { NATIVE_PATHS, PATHS } = require('../../config/paths');
+const { getDshSkillsDir, NATIVE_PATHS, PATHS } = require('../../config/paths');
 const { getOmpPaths } = require('../../platforms/drivers/omp/config');
 const { normalizeSafeRelativePath, resolveInsideRoot } = require('../../shared/config-artifact-paths');
 const { assertNoSymlinkComponents } = require('../../shared/project-config');
@@ -72,6 +72,7 @@ class SkillProjectionService {
     else if (platform === 'gemini') root = NATIVE_PATHS.gemini.skills || path.join(NATIVE_PATHS.gemini.dir, 'skills');
     else if (platform === 'opencode') root = path.join(NATIVE_PATHS.opencode.config, 'skills');
     else if (platform === 'omp') root = getOmpPaths().skills;
+    else if (platform === 'dsh') root = getDshSkillsDir();
     else throw new Error(`Unsupported Skill platform: ${platform}`);
     return this._assertNativeRoot(root);
   }

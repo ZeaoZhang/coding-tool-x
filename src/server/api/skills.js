@@ -33,7 +33,7 @@ const sharedLibrary = new SharedSkillLibrary({
   platforms: () => getPlatformContext().registry.list({ enabledOnly: true }).flatMap(platform => {
     if (platform.skillActivation?.user?.mode !== 'native-symlink') return [];
     const root = getNativeSkillRoot(platform.key);
-    return root ? [{ key: platform.key, label: platform.label || platform.key, root }] : [];
+    return root ? [{ key: platform.key, label: platform.label || platform.key, root, flatSkills: platform.key === 'dsh' }] : [];
   })
 });
 

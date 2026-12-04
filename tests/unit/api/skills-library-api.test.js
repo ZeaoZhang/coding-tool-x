@@ -166,6 +166,44 @@ test('migrates both CLI paths to the chosen version and preserves the originals'
   expect(fs.existsSync(paths[1])).toBe(true);
 });
 
+test('migrates a DSH Markdown file to a shared bundle and restores the file link after toggling', async () => {
+  const dshRoot = path.join(temporary, 'dsh-home', 'skills');
+  platforms.push({ key: 'dsh', label: 'DSH', root: dshRoot, flatSkills: true });
+  const flat = path.join(dshRoot, 'alpha.md');
+  const content = '---\nname: alpha\ndescription: Native DSH guide\n---\nDSH version\n';
+  fs.mkdirSync(dshRoot, { recursive: true });
+  fs.writeFileSync(flat, content);
+  fs.writeFileSync(path.join(dshRoot, 'README.md'), 'Notes without Skill metadata');
+  fs.mkdirSync(path.join(dshRoot, 'nested', 'not-a-skill'), { recursive: true });
+  fs.writeFileSync(path.join(dshRoot, 'nested', 'not-a-skill', 'SKILL.md'), content);
+  const claude = path.join(platforms[0].root, 'alpha');
+  fs.mkdirSync(claude, { recursive: true });
+  fs.writeFileSync(path.join(claude, 'SKILL.md'), '---\nname: alpha\ndescription: Claude guide\n---\nClaude version\n');
+
+  const app = buildApp();
+  const { body: preview } = await call(app, 'GET', '/library/migration');
+  const [conflict] = preview.conflicts;
+  expect(conflict.candidates.map(candidate => candidate.platform)).toEqual(['claude', 'dsh']);
+  const { status, body } = await call(app, 'PUT', '/library/migration', {
+    fingerprint: preview.fingerprint,
+    selections: { [conflict.id]: conflict.candidates.find(candidate => candidate.platform === 'dsh').id }
+  });
+  expect(status).toBe(200);
+  expect(fs.readFileSync(path.join(body.backupPaths[1], 'alpha.md'), 'utf8')).toBe(content);
+  expect(fs.readFileSync(path.join(claude, 'SKILL.md'), 'utf8')).toBe(content);
+  const central = path.join(temporary, 'ctx', 'skills', 'alpha', 'SKILL.md');
+  expect(fs.realpathSync(flat)).toBe(fs.realpathSync(central));
+  expect((await call(app, 'GET', '/library/migration')).body.conflicts).toEqual([]);
+
+  const controlKey = 'shared-skill:alpha';
+  const { body: library } = await call(app, 'GET', '/library');
+  expect(library.skills.find(skill => skill.controlKey === controlKey).targets.dsh.enabled).toBe(true);
+  await call(app, 'PUT', '/distribution', { controlKey, platform: 'dsh', enabled: false });
+  expect(fs.existsSync(flat)).toBe(false);
+  await call(app, 'PUT', '/distribution', { controlKey, platform: 'dsh', enabled: true });
+  expect(fs.realpathSync(flat)).toBe(fs.realpathSync(central));
+});
+
 describe('PUT /api/skills/distribution', () => {
   const sourceKey = 'skill:claude:user:user:native:claude:alpha';
 

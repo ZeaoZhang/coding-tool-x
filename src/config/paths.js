@@ -474,21 +474,24 @@ const PATHS = {
     codex: path.join(LOCAL_SKILLS_DIR, 'codex'),
     gemini: path.join(LOCAL_SKILLS_DIR, 'gemini'),
     opencode: path.join(LOCAL_SKILLS_DIR, 'opencode'),
-    omp: path.join(LOCAL_SKILLS_DIR, 'omp')
+    omp: path.join(LOCAL_SKILLS_DIR, 'omp'),
+    dsh: path.join(LOCAL_SKILLS_DIR, 'dsh')
   },
   skillRepos: {
     claude: path.join(REPOS_SKILLS_DIR, 'claude.json'),
     codex: path.join(REPOS_SKILLS_DIR, 'codex.json'),
     gemini: path.join(REPOS_SKILLS_DIR, 'gemini.json'),
     opencode: path.join(REPOS_SKILLS_DIR, 'opencode.json'),
-    omp: path.join(REPOS_SKILLS_DIR, 'omp.json')
+    omp: path.join(REPOS_SKILLS_DIR, 'omp.json'),
+    dsh: path.join(REPOS_SKILLS_DIR, 'dsh.json')
   },
   skillCaches: {
     claude: path.join(CACHE_SKILLS_DIR, 'claude.json'),
     codex: path.join(CACHE_SKILLS_DIR, 'codex.json'),
     gemini: path.join(CACHE_SKILLS_DIR, 'gemini.json'),
     opencode: path.join(CACHE_SKILLS_DIR, 'opencode.json'),
-    omp: path.join(CACHE_SKILLS_DIR, 'omp.json')
+    omp: path.join(CACHE_SKILLS_DIR, 'omp.json'),
+    dsh: path.join(CACHE_SKILLS_DIR, 'dsh.json')
   },
   pluginRepos: {
     claude: path.join(REPOS_PLUGINS_DIR, 'claude.json'),
@@ -769,6 +772,12 @@ function getGeminiDir() {
   return path.join(HOME_DIR, '.gemini');
 }
 
+function getDshSkillsDir(env = process.env) {
+  const configured = resolveExistingEnvPath(env.DSH_HOME);
+  const home = configured ? expandHomePath(configured) : path.join(HOME_DIR, '.dsh');
+  return path.resolve(home, 'skills');
+}
+
 function getOpenCodeDataDir() {
   if (isWindowsLikePlatform(process.platform, process.env)) {
     const localAppData = resolveExistingEnvPath(process.env.LOCALAPPDATA);
@@ -940,6 +949,7 @@ module.exports = {
   getClaudeConfigDir,
   getCodexDir,
   getGeminiDir,
+  getDshSkillsDir,
   getOpenCodeDataDir,
   getOpenCodeConfigDir,
   getOmpAgentDir

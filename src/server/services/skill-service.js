@@ -15,7 +15,7 @@ const {
   parseSkillContent,
 } = require('./format-converter');
 const { maskToken } = require('./oauth-utils');
-const { NATIVE_PATHS, HOME_DIR, PATHS } = require('../../config/paths');
+const { getDshSkillsDir, NATIVE_PATHS, HOME_DIR, PATHS } = require('../../config/paths');
 const { getOmpPaths } = require('../../platforms/drivers/omp/config');
 const { discoverOmpSkills } = require('../../platforms/drivers/omp/skill-discovery');
 const { migratePiStorage } = require('./pi-omp-migration');
@@ -248,7 +248,8 @@ const DEFAULT_REPOS_BY_PLATFORM = {
   codex: [],
   gemini: [],
   opencode: [],
-  omp: []
+  omp: [],
+  dsh: []
 };
 
 const CLAUDE_SKILLS_DIR = NATIVE_PATHS.claude.skills
@@ -286,11 +287,18 @@ const PLATFORM_CONFIG = {
     storageDir: PATHS.localSkills.omp,
     reposFile: PATHS.skillRepos.omp,
     cacheFile: PATHS.skillCaches.omp
+  },
+  dsh: {
+    storageDir: PATHS.localSkills.dsh,
+    reposFile: PATHS.skillRepos.dsh,
+    cacheFile: PATHS.skillCaches.dsh
   }
 };
 
 function getNativeSkillRoot(platform) {
-  return platform === 'omp' ? getOmpPaths().skills : PLATFORM_CONFIG[platform]?.installDir;
+  if (platform === 'omp') return getOmpPaths().skills;
+  if (platform === 'dsh') return getDshSkillsDir();
+  return PLATFORM_CONFIG[platform]?.installDir;
 }
 
 class SkillService {
@@ -2905,6 +2913,7 @@ class SkillService {
    * 递归扫描本地目录
    */
   scanLocalDir(currentDir, baseDir, skills, options = {}) {
+    const dshNative = this.platform === 'dsh' && options.source === 'native-installed';
     try {
       if (fs.lstatSync(currentDir).isSymbolicLink()) return;
     } catch (error) {
@@ -2918,84 +2927,82 @@ class SkillService {
       return;
     }
 
-    if (fs.existsSync(skillMdPath)) {
-      const directory = currentDir === baseDir
-        ? path.basename(currentDir)
-        : path.relative(baseDir, currentDir);
-
-      const protectedSkill = this.isProtectedSkillDirectory(directory);
-      const skillSource = protectedSkill ? 'system-installed' : (options.source || 'local');
-      const sourceScope = options.sourceScope || 'user';
-      const sourceProvider = options.source === 'native-installed' ? 'native' : 'cc-tool';
-
-      let isInstalled = options.forceInstalled === true;
-      if (!isInstalled) {
-        try {
-          isInstalled = fs.existsSync(path.join(
-            this.resolveInstallPath(directory, 'skill directory', options.installOptions || {}).path,
-            'SKILL.md'
-          ));
-        } catch {
-          isInstalled = false;
-        }
-      }
-
-      try {
-        const content = fs.readFileSync(skillMdPath, 'utf-8');
-        const metadata = this.parseSkillMd(content);
-        const sourceKey = protectedSkill
-          ? `system:${this.platform}:${directory}`
-          : (sourceProvider === 'native'
-            ? `native:${this.platform}:${directory}`
-            : `local:${this.platform}:${directory}`);
-
-        const skill = {
-          key: `local:${sourceScope}:${directory}`,
-          sourceKey,
-          name: metadata.name || directory,
-          description: metadata.description || '',
-          directory,
-          installed: isInstalled,
-          isLocal: skillSource === 'local',
-          source: skillSource,
-          protected: protectedSkill,
-          readonly: false,
-          sourceProvider,
-          sourceScope,
-          sourcePath: skillMdPath,
-          shadowedSources: [],
-          readmeUrl: null,
-          repoOwner: null,
-          repoName: null,
-          repoBranch: null,
-          license: metadata.license
-        };
-        if (protectedSkill) {
-          skill.key = `system:${this.platform}:${directory}`;
-        } else if (options.source === 'native-installed') {
-          skill.key = `native:${this.platform}:${directory}`;
-        }
-        skills.push(skill);
-      } catch (err) {
-        console.warn(`[SkillService] Parse local skill ${directory} error:`, err.message);
-      }
-
+    if (!(dshNative && currentDir === baseDir) && fs.existsSync(skillMdPath)) {
+      const directory = currentDir === baseDir ? path.basename(currentDir) : path.relative(baseDir, currentDir);
+      this._addScannedSkill(skillMdPath, directory, skills, options);
       return;
     }
+    if (dshNative && currentDir !== baseDir) return;
 
     try {
       const entries = fs.readdirSync(currentDir, { withFileTypes: true });
       for (const entry of entries) {
-        if (
-          entry.isDirectory()
-          && !entry.isSymbolicLink()
-          && (options.includeHiddenDirs || !entry.name.startsWith('.'))
-        ) {
-          this.scanLocalDir(path.join(currentDir, entry.name), baseDir, skills, options);
+        if (!options.includeHiddenDirs && entry.name.startsWith('.')) continue;
+        const file = path.join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          this.scanLocalDir(file, baseDir, skills, options);
+        } else if (dshNative && entry.isFile() && entry.name.endsWith('.md')) {
+          this._addScannedSkill(file, entry.name, skills, options, true);
         }
       }
     } catch {
       // 忽略读取错误
+    }
+  }
+
+  _addScannedSkill(skillMdPath, directory, skills, options, flat = false) {
+    const protectedSkill = this.isProtectedSkillDirectory(directory);
+    const skillSource = protectedSkill ? 'system-installed' : (options.source || 'local');
+    const sourceScope = options.sourceScope || 'user';
+    const sourceProvider = options.source === 'native-installed' ? 'native' : 'cc-tool';
+
+    let isInstalled = options.forceInstalled === true;
+    if (!isInstalled) {
+      try {
+        isInstalled = fs.existsSync(path.join(
+          this.resolveInstallPath(directory, 'skill directory', options.installOptions || {}).path,
+          'SKILL.md'
+        ));
+      } catch {
+        isInstalled = false;
+      }
+    }
+
+    try {
+      const content = fs.readFileSync(skillMdPath, 'utf-8');
+      const metadata = this.parseSkillMd(content);
+      if (flat && (typeof metadata.name !== 'string' || !metadata.name.trim()
+        || typeof metadata.description !== 'string' || !metadata.description.trim())) return;
+      const sourceKey = protectedSkill
+        ? `system:${this.platform}:${directory}`
+        : (sourceProvider === 'native'
+          ? `native:${this.platform}:${directory}`
+          : `local:${this.platform}:${directory}`);
+
+      skills.push({
+        key: protectedSkill || sourceProvider === 'native' ? sourceKey : `local:${sourceScope}:${directory}`,
+        sourceKey,
+        name: metadata.name || directory,
+        description: metadata.description || '',
+        directory,
+        installed: isInstalled,
+        isLocal: skillSource === 'local',
+        source: skillSource,
+        protected: protectedSkill,
+        readonly: false,
+        sourceProvider,
+        sourceScope,
+        sourcePath: skillMdPath,
+        ...(flat ? { flat: true } : {}),
+        shadowedSources: [],
+        readmeUrl: null,
+        repoOwner: null,
+        repoName: null,
+        repoBranch: null,
+        license: metadata.license
+      });
+    } catch (err) {
+      console.warn(`[SkillService] Parse local skill ${directory} error:`, err.message);
     }
   }
 
@@ -3548,8 +3555,8 @@ ${content}
     const scope = options.scope || 'user';
 
     const readDetail = (root, metadata = {}, controlEntry = null) => {
-      const skillPath = path.resolve(root);
-      const skillFile = path.join(skillPath, 'SKILL.md');
+      const skillFile = metadata.flat ? metadata.sourcePath : path.join(path.resolve(root), 'SKILL.md');
+      const skillPath = metadata.flat ? skillFile : path.dirname(skillFile);
       if (!fs.existsSync(skillFile) || fs.lstatSync(skillFile).isSymbolicLink()) {
         throw new Error('Skill detail contains an unavailable or symlinked SKILL.md');
       }

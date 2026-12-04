@@ -50,9 +50,10 @@
 - OMP Commands 按 OMP 原生语义管理为 slash commands，OMP Plugins 按 packages / extensions 管理
 - 支持 MCP 服务器配置、预设、连通性测试和多平台写入；OMP 写入原生 `mcp.json`
 - Skill 仓库只保存 source reference；手动刷新时下载仓库中发现的每个 Skill 完整目录，不保存仓库归档或 tree
-- 顶部「技能库」或 `/skills` 首次打开时会询问是否统一管理用户级 Skill。确认后，ctx 将各 CLI 的用户技能集中到 `~/.cc-tool/storage/shared-skills/skills`，并将原路径替换为目录软链接（Windows 使用目录联接）。同名技能须逐个选择一个版本，原版本保存在各技能目录旁的 `.ctx-skills-backup-*` 目录中。启用后可通过「扫描新安装的技能」纳入后续安装的技能。
+- 顶部「技能库」或 `/skills` 首次打开时会询问是否统一管理用户级 Skill。确认后，ctx 将各 CLI 的用户技能集中到 `~/.cc-tool/storage/shared-skills/skills`，并用软链接保留原路径。同名技能须逐个选择一个版本，原版本保存在各技能目录旁的 `.ctx-skills-backup-*` 目录中。启用后可通过「扫描新安装的技能」纳入后续安装的技能。
 - Skill 页面进入、浏览器刷新和页面切换只扫描本地；只有用户点击“刷新远端”才创建异步网络任务
 - 在技能卡片底部打开或关闭对应 CLI 的分发开关。关闭分发只移除该 CLI 的受管链接。中心库、其他 CLI 的链接和用户已有的完整目录都会保留。目标名称已被原生目录或外部链接占用时，对应开关会标明原生或冲突状态。
+- DSH（DeepSeek Harness）支持用户级 Skills 分发和迁移。可在设置的「首页 CLI 显示」中启用 DSH，并把它排入前四位以显示卡片底栏开关。ctx 从 `$DSH_HOME/skills` 读取目录型和单文件 `.md` 技能，默认目录为 `~/.dsh/skills`。
 - 新创建或下载的 Skill 默认关闭，缓存完整后即可手动启用。
 - 所有扫描到的 Skill 默认登记为 `managed=true`；`managed` 不等于已启用
 - OMP 可将提示词同步为原生 prompt templates。有效控制面记录 MCP 和 Skill 的启用状态，以及 MCP 的信任和凭据引用。
