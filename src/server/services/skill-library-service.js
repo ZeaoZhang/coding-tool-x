@@ -7,7 +7,6 @@ const crypto = require('crypto');
 const DISTRIBUTION_MARKER = 'distributionSourceControlKey';
 const DISTRIBUTION_SOURCE_MARKER = 'distributedFrom';
 const DISTRIBUTION_KEY_PREFIX = 'skill-distribution';
-const VALID_TRUST = new Set(['pending', 'approved', 'blocked', 'needs_review']);
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -61,13 +60,6 @@ function entryDirectory(entry) {
 
 function entryName(entry, directory) {
   return String(entry?.name || entry?.source?.name || directory || '').trim();
-}
-
-function groupTrust(entries = []) {
-  if (entries.some(entry => entry?.trust === 'blocked')) return 'blocked';
-  if (entries.some(entry => entry?.trust === 'needs_review')) return 'needs_review';
-  if (entries.length > 0 && entries.every(entry => entry?.trust === 'approved')) return 'approved';
-  return 'pending';
 }
 
 function refusal(status, message, httpStatus = 200) {
@@ -323,15 +315,11 @@ class SkillLibraryService {
     const own = this._inspect(entry.platform, entry, capability);
     if (own.status === 'native') return { enabled: true, status: 'native' };
     if (own.status === 'enabled') {
-      if (entry.trust !== 'approved') return { enabled: true, status: 'stale' };
       return { enabled: true, status: 'enabled' };
     }
     if (own.status === 'conflict') return { enabled: false, status: 'conflict' };
     if (own.status === 'unsupported') return { enabled: false, status: 'unsupported' };
     if (own.status === 'error') return { enabled: false, status: 'error' };
-    if (entry.trust !== 'approved') {
-      return { enabled: false, status: entry.trust === 'blocked' ? 'blocked' : 'needs_approval' };
-    }
     return { enabled: false, status: 'disabled' };
   }
 
@@ -344,15 +332,11 @@ class SkillLibraryService {
       return { enabled: true, status: 'native' };
     }
     if (inspected.status === 'enabled') {
-      if (entry.trust !== 'approved') return { enabled: true, status: 'stale' };
       return { enabled: true, status: 'enabled' };
     }
     if (inspected.status === 'conflict') return { enabled: false, status: 'conflict' };
     if (inspected.status === 'unsupported') return { enabled: false, status: 'unsupported' };
     if (inspected.status === 'error') return { enabled: false, status: 'error' };
-    if (entry.trust !== 'approved') {
-      return { enabled: false, status: entry.trust === 'blocked' ? 'blocked' : 'needs_approval' };
-    }
     return { enabled: false, status: 'disabled' };
   }
 
@@ -397,9 +381,6 @@ class SkillLibraryService {
         if (!samePath(target.artifact?.root, source.artifact?.root)) {
           return { enabled: true, status: 'stale' };
         }
-        if (source.trust !== 'approved') {
-          return { enabled: true, status: 'stale' };
-        }
         return { enabled: true, status: 'enabled' };
       }
       if (inspected.status === 'native' || inspected.status === 'conflict') {
@@ -408,10 +389,6 @@ class SkillLibraryService {
       if (inspected.status === 'unsupported') return { enabled: false, status: 'unsupported' };
       if (inspected.status === 'error') return { enabled: false, status: 'error' };
       return { enabled: false, status: 'disabled' };
-    }
-
-    if (source.trust !== 'approved') {
-      return { enabled: false, status: source.trust === 'blocked' ? 'blocked' : 'needs_approval' };
     }
 
     const directory = entryDirectory(source);
@@ -491,7 +468,6 @@ class SkillLibraryService {
         directory,
         description: fields.description,
         platform,
-        trust: groupTrust(group.entries),
         targets
       };
     }).sort((left, right) => (
@@ -524,8 +500,6 @@ class SkillLibraryService {
         ? `Destination conflicts with ${conflictWith}`
         : 'Destination directory is already occupied');
     }
-    if (status === 'needs_approval') return refusal('needs_approval', 'Skill approval is required before distribution');
-    if (status === 'blocked') return refusal('blocked', 'Skill is blocked');
     if (status === 'unsupported' || entry.projection?.state === 'unsupported') {
       return refusal('unsupported', 'Destination platform does not support Skill distribution');
     }
@@ -567,7 +541,6 @@ class SkillLibraryService {
         targetDirectory: directory,
         cached: true,
         enabled: false,
-        trust: source.trust === 'approved' ? 'approved' : (source.trust || 'pending'),
         projection: {
           mode: capability.mode,
           sourceKey: source.sourceKey,
@@ -642,10 +615,6 @@ class SkillLibraryService {
 
   _setGroupEntryDistribution({ source, groupEntry, platform, capability, enabled }) {
     if (enabled) {
-      if (groupEntry.trust === 'blocked') return refusal('blocked', 'Skill is blocked');
-      if (groupEntry.trust !== 'approved') {
-        return refusal('needs_approval', 'Skill approval is required before distribution');
-      }
       if (!groupEntry.artifact || groupEntry.artifact.state !== 'ready' || !groupEntry.artifact.root) {
         return this._setRemoteDistribution({ source, platform, capability, enabled: true });
       }
@@ -672,198 +641,11 @@ class SkillLibraryService {
     return this._resultFromControl(next, enabled);
   }
 
-  setTrust({ controlKey, trust, platform = null } = {}) {
-    const key = String(controlKey || '').trim();
-    if (!key) return refusal('invalid_request', 'Missing controlKey', 400);
-    const trustValue = String(trust || '').trim();
-    if (!VALID_TRUST.has(trustValue)) {
-      return refusal('invalid_request', 'trust must be one of pending, approved, blocked, needs_review', 400);
-    }
-    const entry = this.controlService.getSkill(key, { scope: 'user' });
-    if (!entry || entry.kind !== 'skill') return refusal('not_found', 'Skill library entry not found', 404);
-    if (platform && normalizePlatformKey(platform) !== normalizePlatformKey(entry.platform)) {
-      return refusal('invalid_target', 'Skill library entry platform does not match the request', 400);
-    }
-    if (isDistributionEntry(entry)) {
-      return refusal('invalid_target', 'A distributed Skill target cannot be approved as a library source', 400);
-    }
-
-    const state = this._buildState();
-    const group = state.groups.find(item => item.entries.some(candidate => candidate.controlKey === key));
-    const entries = group ? group.entries : [entry];
-    const failures = [];
-    const affectedControlKeys = [];
-    let primaryResult = null;
-    for (const candidate of entries) {
-      try {
-        const result = this.controlService.setSkillTrust({
-          platform: candidate.platform,
-          controlKey: candidate.controlKey,
-          scope: 'user',
-          projectPath: null,
-          trust: trustValue
-        });
-        affectedControlKeys.push(candidate.controlKey);
-        if (!group || candidate.controlKey === group.primary.controlKey) primaryResult = result;
-        const projectionState = result?.projection?.state;
-        const hadManagedLink = isPlainObject(candidate.projection?.managedLink);
-        const sourceFailed = trustValue !== 'approved' && (
-          result?.status === 'projection_failed'
-          || projectionState === 'error'
-          || (projectionState === 'conflict' && (
-            hadManagedLink || result?.projection?.conflictWith === 'foreign-link'
-          ))
-          || (projectionState === 'unsupported' && hadManagedLink)
-        );
-        if (sourceFailed) {
-          failures.push({
-            controlKey: candidate.controlKey,
-            platform: normalizePlatformKey(candidate.platform),
-            status: projectionState === 'conflict' ? 'conflict' : (projectionState || 'projection_failed'),
-            message: result.lastError
-              || (projectionState === 'conflict'
-                ? 'Source Skill projection could not be removed'
-                : 'Source Skill projection is unavailable; target retained for retry')
-          });
-        }
-      } catch (error) {
-        failures.push({
-          controlKey: candidate.controlKey,
-          platform: normalizePlatformKey(candidate.platform),
-          status: 'trust_failed',
-          message: error.message
-        });
-      }
-    }
-    if (!primaryResult) {
-      const failure = failures[0];
-      return refusal('projection_failed', failure?.message || 'Skill trust could not be updated', 500);
-    }
-
-    const result = {
-      trust: primaryResult.trust || trustValue,
-      enabled: primaryResult.enabled === true,
-      controlKey: primaryResult.controlKey || key,
-      affectedControlKeys
-    };
-
-    if (trustValue === 'approved') {
-      if (failures.length > 0) {
-        return {
-          success: false,
-          status: 'partial_failure',
-          ...result,
-          disabledControlKeys: [],
-          failures,
-          message: `Failed to update trust for ${failures.length} grouped Skill record(s)`,
-          httpStatus: 500
-        };
-      }
-      return { success: true, ...result };
-    }
-
-    const sourceControlKeys = new Set(entries.map(candidate => candidate.controlKey));
-    let persisted = [];
-    try {
-      persisted = typeof this.controlService.listSkills === 'function'
-        ? this.controlService.listSkills({ scope: 'user' })
-        : this._allEntries(state.platforms);
-    } catch (error) {
-      failures.push({
-        controlKey: key,
-        platform: normalizePlatformKey(entry.platform),
-        status: 'targets_unavailable',
-        message: error.message
-      });
-    }
-    const targets = (Array.isArray(persisted) ? persisted : []).filter(candidate => (
-      candidate
-      && candidate.kind === 'skill'
-      && isDistributionEntry(candidate)
-      && sourceControlKeys.has(distributionSourceKey(candidate))
-    ));
-
-    const disabledControlKeys = [];
-    for (const target of targets) {
-      try {
-        const capability = this._capability(target.platform);
-        if (capability.mode === 'unsupported') {
-          const hasReceipt = isPlainObject(target.projection?.managedLink);
-          if (hasReceipt || target.enabled === true) {
-            failures.push({
-              controlKey: target.controlKey,
-              platform: normalizePlatformKey(target.platform),
-              status: 'unsupported',
-              message: `Skill projection is unavailable for platform ${normalizePlatformKey(target.platform)}; target retained for retry`
-            });
-          }
-          continue;
-        }
-        const next = this.controlService.setSkillEnabled({
-          platform: target.platform,
-          controlKey: target.controlKey,
-          scope: 'user',
-          projectPath: null,
-          enabled: false
-        });
-        const targetState = next?.projection?.state;
-        if (
-          next
-          && next.enabled === false
-          && next.status !== 'conflict'
-          && next.status !== 'projection_failed'
-          && targetState !== 'error'
-          && targetState !== 'conflict'
-        ) {
-          disabledControlKeys.push(target.controlKey);
-        } else {
-          const refused = this._resultFromControl(next, false);
-          failures.push({
-            controlKey: target.controlKey,
-            platform: normalizePlatformKey(target.platform),
-            status: refused.status || 'projection_failed',
-            message: refused.message || next?.lastError || 'Distributed Skill target could not be disabled'
-          });
-        }
-      } catch (error) {
-        failures.push({
-          controlKey: target.controlKey,
-          platform: normalizePlatformKey(target.platform),
-          status: 'projection_failed',
-          message: error.message
-        });
-      }
-    }
-
-    if (failures.length > 0) {
-      return {
-        success: false,
-        status: 'partial_failure',
-        ...result,
-        disabledControlKeys,
-        failures,
-        message: `Failed to revoke ${failures.length} Skill distribution record(s)`,
-        httpStatus: 500
-      };
-    }
-    return {
-      success: true,
-      ...result,
-      disabledControlKeys
-    };
-  }
-
   _setSourcePlatform({ source, capability, enabled }) {
     const inspected = this._inspect(source.platform, source, capability);
     if (inspected.status === 'native') {
       if (enabled) return success('native');
       return refusal('native', 'Native Skill directories cannot be removed through distribution');
-    }
-    if (enabled && source.trust !== 'approved') {
-      return refusal(
-        source.trust === 'blocked' ? 'blocked' : 'needs_approval',
-        source.trust === 'blocked' ? 'Skill is blocked' : 'Skill approval is required before distribution'
-      );
     }
     const next = this.controlService.setSkillEnabled({
       platform: source.platform,
@@ -877,12 +659,8 @@ class SkillLibraryService {
 
   _setRemoteDistribution({ source, platform, capability, enabled }) {
     if (enabled) {
-      if (source.trust === 'blocked') return refusal('blocked', 'Skill is blocked');
-      if (source.trust !== 'approved') {
-        return refusal('needs_approval', 'Skill approval is required before distribution');
-      }
       if (!source.artifact || source.artifact.state !== 'ready' || !source.artifact.root) {
-        return refusal('stale', 'Skill artifact is not ready; refresh and approve the Skill first');
+        return refusal('stale', 'Skill artifact is not ready; refresh the Skill first');
       }
     }
 

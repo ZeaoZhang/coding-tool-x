@@ -50,12 +50,12 @@
 - OMP Commands 按 OMP 原生语义管理为 slash commands，OMP Plugins 按 packages / extensions 管理
 - 支持 MCP 服务器配置、预设、连通性测试和多平台写入；OMP 写入原生 `mcp.json`
 - Skill 仓库只保存 source reference；手动刷新时下载仓库中发现的每个 Skill 完整目录，不保存仓库归档或 tree
-- 在顶部「技能库」或 `/skills` 集中管理用户级 Skill。选择目标 CLI 的开关后，它的原生技能目录会出现一个指向中央库版本的目录软链接（Windows 使用目录联接）。多个 CLI 可同时使用同一份内容。
+- 顶部「技能库」或 `/skills` 首次打开时会询问是否统一管理用户级 Skill。确认后，ctx 将各 CLI 的用户技能集中到 `~/.cc-tool/storage/shared-skills/skills`，并将原路径替换为目录软链接（Windows 使用目录联接）。同名技能须逐个选择一个版本，原版本保存在各技能目录旁的 `.ctx-skills-backup-*` 目录中。启用后可通过「扫描新安装的技能」纳入后续安装的技能。
 - Skill 页面进入、浏览器刷新和页面切换只扫描本地；只有用户点击“刷新远端”才创建异步网络任务
 - 关闭分发只移除该 CLI 的受管链接。中心库、其他 CLI 的链接和用户已有的完整目录都会保留。目标名称已被原生目录或外部链接占用时，面板显示原生或冲突状态。
-- 新下载 Skill 默认 `trust=needs_review`、`enabled=false`，审批前不会进入实际运行面
+- 新创建或下载的 Skill 默认关闭，缓存完整后即可手动启用。
 - 所有扫描到的 Skill 默认登记为 `managed=true`；`managed` 不等于已启用
-- OMP 可将提示词同步为原生 prompt templates；MCP/Skill activation、trust 和 secret reference 由同一有效控制面管理
+- OMP 可将提示词同步为原生 prompt templates。有效控制面记录 MCP 和 Skill 的启用状态，以及 MCP 的信任和凭据引用。
 - 支持 Claude、Codex、Gemini、OpenCode 的 OAuth 凭证池管理与回写原生配置；OMP auth 通过原生配置导入导出保留
 - 支持 ZIP / JSON 配置导入导出
 
@@ -386,7 +386,7 @@ npm test
 
 - `ctx ui --host` 开启 LAN 访问后默认禁止远程写操作；只有显式设置 `CC_TOOL_ALLOW_REMOTE_WRITE=true` 才允许
 - Skill refresh 是异步网络任务；打开 Skill 面板、刷新浏览器和切换页面只扫描本地
-- 远端 Skill 首次下载后需要审批。刷新会为变更的内容保存独立版本，已分发链接不会因中心库发布新版本而自动读到待审核内容。
+- 远端刷新会单独保存变更的内容。仍指向旧版本的分发链接可通过重新启用切换到新版本。
 - MCP/Skill 的 secret 不写入 control manifest、项目 Git、任务状态、日志或 API 响应
 - 项目 native Skill/MCP 若平台无法安全表达开关，会返回 `projection: unsupported` 或 `external`，不伪造关闭成功
 

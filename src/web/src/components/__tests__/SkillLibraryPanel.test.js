@@ -4,7 +4,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 const api = vi.hoisted(() => ({
   getSkillLibrary: vi.fn(),
   setSkillDistribution: vi.fn(),
-  setSkillTrust: vi.fn(),
+  previewSkillMigration: vi.fn(),
+  applySkillMigration: vi.fn(),
   refreshSkills: vi.fn(),
   getSkillRefreshTask: vi.fn(),
   getOmpSkillSettings: vi.fn(),
@@ -29,6 +30,11 @@ const messages = vi.hoisted(() => ({
 
 vi.mock('../../api/skills', () => api)
 vi.mock('../../api/config-registry', () => ({ importFromClaude: vi.fn() }))
+vi.mock('../../composables/useEnabledCliPlatforms', () => ({
+  useEnabledCliPlatforms: () => ({ byCapability: () => [
+    { key: 'claude', label: 'Claude' }, { key: 'codex', label: 'Codex' }
+  ] })
+}))
 vi.mock('../../utils/message', () => ({
   default: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }
 }))
@@ -39,6 +45,8 @@ vi.mock('naive-ui', async () => {
   return {
     ...actual,
     useMessage: () => messages,
+    NPopover: { template: '<div><slot name="trigger" /><slot /></div>' },
+    NModal: { props: ['show'], template: '<section v-if="show"><slot /><slot name="footer" /></section>' },
     NSwitch: {
       props: ['value', 'loading', 'disabled'],
       emits: ['update:value'],
@@ -50,6 +58,7 @@ vi.mock('naive-ui', async () => {
 function library(overrides = {}) {
   return {
     success: true,
+    management: { enabled: true },
     platforms: [
       { key: 'claude', label: 'Claude' },
       { key: 'codex', label: 'Codex' }
@@ -60,7 +69,6 @@ function library(overrides = {}) {
       directory: 'demo',
       description: 'Demo skill',
       platform: 'claude',
-      trust: 'approved',
       targets: {
         claude: { enabled: true, status: 'native' },
         codex: { enabled: false, status: 'disabled' }
@@ -88,7 +96,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   api.getSkillLibrary.mockResolvedValue(library())
   api.setSkillDistribution.mockResolvedValue({ success: true, status: 'enabled' })
-  api.setSkillTrust.mockResolvedValue({ success: true, trust: 'approved' })
   api.refreshSkills.mockResolvedValue({ task: { id: 'task-1', status: 'succeeded' } })
   api.getSkillRefreshTask.mockResolvedValue({ task: { id: 'task-1', status: 'succeeded' } })
 })
@@ -101,9 +108,7 @@ describe('SkillLibraryPanel unified distribution', () => {
     expect(api.getSkillLibrary).toHaveBeenCalledTimes(1)
     expect(api.refreshSkills).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Demo')
-    expect(wrapper.text()).toContain('Claude')
-    expect(wrapper.text()).toContain('Codex')
-    expect(wrapper.findAll('.n-switch')).toHaveLength(2)
+    expect(wrapper.get('.library-targets').text()).toBe('Claude')
   })
 
   test('renders native targets as immutable and non-native targets as toggles', async () => {
@@ -132,7 +137,6 @@ describe('SkillLibraryPanel unified distribution', () => {
   test.each([
     ['conflict', 'warning'],
     ['unsupported', 'error'],
-    ['needs_approval', 'warning'],
     ['projection_failed', 'error']
   ])('never reports success for a refused status %s', async (status, level) => {
     api.setSkillDistribution.mockResolvedValue({ success: false, status, message: '拒绝原因' })
@@ -159,28 +163,27 @@ describe('SkillLibraryPanel unified distribution', () => {
     expect(messages.error).toHaveBeenCalledWith(expect.stringContaining('network down'))
   })
 
-  test('approves pending trust rows through the platform-scoped trust endpoint', async () => {
-    api.getSkillLibrary.mockResolvedValue(library({
-      skills: [{
-        controlKey: 'skill:claude:user:user:demo',
-        name: 'Demo',
-        directory: 'demo',
-        description: 'Demo skill',
-        platform: 'claude',
-        trust: 'pending',
-        targets: {
-          claude: { enabled: false, status: 'needs_approval' },
-          codex: { enabled: false, status: 'disabled' }
-        }
-      }]
-    }))
+  test('requires confirmation and a selected version before migrating same-name Skills', async () => {
+    api.getSkillLibrary.mockResolvedValueOnce(library({ management: { enabled: false } }))
+    api.previewSkillMigration.mockResolvedValue({
+      fingerprint: 'plan-1', conflicts: [{ id: 'demo', name: 'Demo', candidates: [
+        { id: 'c1', label: 'Claude', path: '/claude/demo' },
+        { id: 'c2', label: 'Codex', path: '/codex/demo' }
+      ] }]
+    })
+    api.applySkillMigration.mockResolvedValue({ success: true, backupPaths: ['/backups'] })
     const wrapper = await createWrapper()
     await flushPromises()
-
-    await wrapper.findAll('button').find(button => button.text() === '审批').trigger('click')
+    expect(api.previewSkillMigration).not.toHaveBeenCalled()
+    const button = text => wrapper.findAll('button').find(item => item.text() === text)
+    await button('检查并统一管理').trigger('click')
     await flushPromises()
-
-    expect(api.setSkillTrust).toHaveBeenCalledWith('skill:claude:user:user:demo', 'approved', 'claude', {})
-    expect(messages.success).toHaveBeenCalled()
+    expect(button('确认迁移').attributes('disabled')).toBeDefined()
+    expect(api.applySkillMigration).not.toHaveBeenCalled()
+    await wrapper.findAll('input[type="radio"]')[1].setValue(true)
+    await button('确认迁移').trigger('click')
+    await flushPromises()
+    expect(api.applySkillMigration).toHaveBeenCalledWith('plan-1', { demo: 'c2' })
+    expect(wrapper.text()).toContain('扫描新安装的技能')
   })
 })

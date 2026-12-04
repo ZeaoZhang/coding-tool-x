@@ -359,7 +359,6 @@ class ConfigRegistryService {
           targetDirectory: safeName,
           cached: Boolean(artifactRoot) && artifactState !== 'missing',
           enabled,
-          trust: enabled ? 'approved' : (artifactState === 'missing' ? 'needs_review' : 'pending'),
           projection: {
             mode: 'native-symlink',
             state: enabled ? 'enabled' : 'disabled',

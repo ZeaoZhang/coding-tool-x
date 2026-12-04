@@ -438,7 +438,7 @@ class SkillProjectionService {
     const results = [];
     const targets = new Map();
     for (const entry of entries) {
-      if (!entry?.managed || !entry.enabled || entry.trust !== 'approved' || entry.artifact?.state !== 'ready') continue;
+      if (!entry?.managed || !entry.enabled || entry.artifact?.state !== 'ready') continue;
       const targetKey = [
         entry.platform || '',
         entry.targetDirectory || ''

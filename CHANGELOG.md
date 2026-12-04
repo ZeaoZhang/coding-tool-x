@@ -6,17 +6,16 @@
 
 ## [Unreleased]
 ### Added
-- **跨 CLI Skill 分发** - 顶部技能库统一列出用户级 Skill，可分别为各 CLI 创建指向同一中央版本的目录链接。关闭仅解除对应受管链接，原生目录和外部链接保持完整。
+- **跨 CLI Skill 分发** - 顶部技能库在卡片底部单行展示最多四个正在使用该技能的 CLI。确认统一管理后，用户级技能迁移到 ctx 数据目录，原路径改为软链接。须逐个选择同名技能版本，原件保留在各技能目录旁。
 - **配置驱动的平台 Registry** - 新增 Manifest 校验、allowlisted capability driver、`~/.cc-tool/config/platforms.json` 用户扩展和安全的 `GET /api/platforms` 公共目录；符合通用协议的 CLI 可通过受控 Manifest / driver 扩展，但不会自动获得任意平台的完整能力。
 - **Registry-backed CLI / Web UI 路由** - 代理、日志、统计、端口配置、Dashboard 聚合和前端平台元数据改为从 Registry 派生，同时保留旧 CLI/API facade、OMP managed mode 与现有测试 mock seam。
 - **项目级配置控制** - 在项目历史会话页管理原生项目指令、Skills 和 MCP，配置按项目 realpath 隔离并保留用户级配置。
 - **Skill 有效控制面** - Skill 仓库只保存 source reference；手动刷新异步下载仓库中全部 Skill 的完整目录，不保存仓库归档或 tree，并按五个平台的 native format 分开持久化
-- **Skill 缓存与开关** - 所有扫描到的 Skill 默认登记为 `managed=true`；新远端 Skill 默认 `needs_review/disabled`，`enabled` 控制实际 CLI/OMP 加载，关闭只撤销 native projection
+- **Skill 缓存与开关** - 新建及远端下载的 Skill 默认关闭，缓存完整后可直接启用。关闭仅移除对应的受管链接。
 
 ### Fixed
 - 重复启用同一 Skill 会保留链接归属记录。来源和目标 CLI 同时启用时，技能库继续显示来源，并可独立关闭各目标。
-- 撤销 Skill 信任会解除已分发的受管链接。无法安全解除时，接口列出失败目标并保留重试所需的记录。
-- 升级会校验旧 Skill 的文件内容和可执行权限，保留可验证的审批状态，并合并能够确认来自同一原生目录的重复登记。
+- 升级会校验旧 Skill 的文件内容和可执行权限，并合并能够确认来自同一原生目录的重复登记。
 - 配置备份包含各 CLI 正在使用的受管 Skill 和固定版本。恢复时沿用已校验的内容，并保留目标位置已有的原生目录和外部链接。
 
 ### Changed

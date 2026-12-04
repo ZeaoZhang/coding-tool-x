@@ -484,7 +484,7 @@ async function submitSimpleMode() {
     }, props.platform)
 
     if (result.success) {
-      message.success('技能已缓存，当前为关闭状态，审批后可启用')
+      message.success('技能已缓存，可以手动启用')
       emit('created')
       handleClose()
     } else {

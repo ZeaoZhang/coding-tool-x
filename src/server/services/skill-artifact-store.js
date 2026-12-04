@@ -111,7 +111,7 @@ function hashFileTree(files) {
     hash.update('\0');
     // Only executable bits and binary framing carry identity. Non-executable
     // permission bits (e.g. 0o600 files written by the app itself) keep the
-    // legacy digest so approved artifacts are not re-flagged after upgrades.
+    // legacy digest so identical artifacts retain their identity after upgrades.
     if ((file.mode & 0o111) !== 0 || file.content.includes(0)) {
       hash.update(`\0${file.mode & 0o111}:${file.content.length}\0`);
     }
@@ -345,7 +345,7 @@ class SkillArtifactStore {
       && existingArtifact.contentHash !== contentHash
       && this.isSameContent({ artifact: existingArtifact, files: normalizedFiles, contentHash })
     ) {
-      // Same approved tree published under an older digest. Keep its root
+      // Same file tree published under an older digest. Keep its root
       // (links may be pinned to it) and remember the verified digest so later
       // refreshes do not re-read the stored tree.
       return this._rememberVerifiedDigest(existingArtifact, contentHash);
@@ -363,7 +363,7 @@ class SkillArtifactStore {
       fetchedAt: safeMetadata.fetchedAt || now,
       updatedAt: now
     };
-    // A CLI may still be linked to an earlier approved version during refresh.
+    // A CLI may still be linked to an earlier version during refresh.
     const contentDir = path.join(paths.formatDir, contentHash);
     const metadataPath = path.join(paths.formatDir, 'metadata.json');
     const nonce = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;

@@ -2,13 +2,21 @@
 
 const express = require('express');
 const http = require('http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { SharedSkillLibrary } = require('../../../src/server/services/shared-skill-library');
 
 let libraryService;
+let temporary;
+let platforms;
 
 function buildApp() {
   delete require.cache[require.resolve('../../../src/server/api/skills')];
   const router = require('../../../src/server/api/skills');
-  router.createRouter({ libraryService });
+  router.createRouter({ libraryService, sharedLibrary: new SharedSkillLibrary({
+    root: path.join(temporary, 'ctx'), platforms: () => platforms
+  }) });
   const app = express();
   app.use(express.json());
   app.use('/', router);
@@ -47,6 +55,8 @@ function call(app, method, url, body) {
 }
 
 beforeEach(() => {
+  temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-skills-api-'));
+  platforms = ['claude', 'codex'].map(key => ({ key, label: key, root: path.join(temporary, key, 'skills') }));
   libraryService = {
     listLibrary: vi.fn(() => ({
       platforms: [
@@ -59,7 +69,6 @@ beforeEach(() => {
         directory: 'alpha',
         description: 'alpha description',
         platform: 'claude',
-        trust: 'approved',
         targets: {
           claude: { enabled: true, status: 'native' },
           codex: { enabled: false, status: 'disabled' }
@@ -72,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete require.cache[require.resolve('../../../src/server/api/skills')];
+  fs.rmSync(temporary, { recursive: true, force: true });
 });
 
 describe('GET /api/skills/library', () => {
@@ -112,6 +122,48 @@ describe('GET /api/skills/library', () => {
     expect(res.status).toBe(500);
     expect(res.body).toEqual({ success: false, message: 'manifest read failed' });
   });
+});
+
+test('migrates both CLI paths to the chosen version and preserves the originals', async () => {
+  const app = buildApp();
+  const paths = platforms.map(({ key, root }) => {
+    const directory = path.join(root, 'alpha');
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'SKILL.md'), `---\nname: alpha\n---\n${key} version`);
+    fs.writeFileSync(path.join(directory, 'support.txt'), key);
+    return directory;
+  });
+  const before = await call(app, 'GET', '/library');
+  expect(before.body.management.enabled).toBe(false);
+  const initial = await call(app, 'GET', '/library/migration');
+  const missing = await call(app, 'PUT', '/library/migration', { fingerprint: initial.body.fingerprint, selections: {} });
+  expect(missing).toMatchObject({ status: 400, body: { status: 'missing_choice' } });
+  expect(paths.every(directory => fs.lstatSync(directory).isDirectory())).toBe(true);
+
+  fs.writeFileSync(path.join(paths[1], 'support.txt'), 'updated');
+  const conflict = initial.body.conflicts[0];
+  const selections = { [conflict.id]: conflict.candidates.find(item => item.platform === 'codex').id };
+  const stale = await call(app, 'PUT', '/library/migration', { fingerprint: initial.body.fingerprint, selections });
+  expect(stale).toMatchObject({ status: 409, body: { status: 'plan_changed' } });
+
+  const preview = await call(app, 'GET', '/library/migration');
+  const done = await call(app, 'PUT', '/library/migration', { fingerprint: preview.body.fingerprint, selections });
+  expect(done.status).toBe(200);
+  expect(done.body.backupPaths.map(root => fs.readFileSync(path.join(root, 'alpha', 'SKILL.md'), 'utf8')))
+    .toEqual([expect.stringContaining('claude version'), expect.stringContaining('codex version')]);
+  const central = path.join(temporary, 'ctx', 'skills', 'alpha');
+  expect(paths.map(directory => fs.readlinkSync(directory))).toEqual([central, central]);
+  expect(fs.readFileSync(path.join(central, 'support.txt'), 'utf8')).toBe('updated');
+  const result = await call(app, 'GET', '/library');
+  expect(result.body.management.enabled).toBe(true);
+  expect(result.body.skills.map(skill => skill.controlKey)).toEqual(['shared-skill:alpha']);
+  const rescan = await call(app, 'GET', '/library/migration');
+  expect(rescan.body.conflicts).toEqual([]);
+
+  const disabled = await call(app, 'PUT', '/distribution', { controlKey: 'shared-skill:alpha', platform: 'claude', enabled: false });
+  expect(disabled.body.status).toBe('disabled');
+  expect(fs.existsSync(paths[0])).toBe(false);
+  expect(fs.existsSync(paths[1])).toBe(true);
 });
 
 describe('PUT /api/skills/distribution', () => {

@@ -134,9 +134,6 @@ const controlService = new EffectiveControlService({ store: controlStore, projec
       const pending = controlService.getSkill(controlKey, { scope: 'user' });
       assert.strictEqual(pending.managed, true);
       assert.strictEqual(pending.enabled, false);
-      assert.strictEqual(pending.trust, 'needs_review');
-
-      controlService.setSkillTrust({ controlKey, scope: 'user', trust: 'approved' });
       const enabled = controlService.setSkillEnabled({ controlKey, scope: 'user', enabled: true });
       assert.strictEqual(enabled.enabled, true);
       assert.ok(fs.existsSync(path.join(nativeRoots[platform], directory, 'SKILL.md')));
@@ -155,7 +152,6 @@ const controlService = new EffectiveControlService({ store: controlStore, projec
     const revisionResult = await tasks.waitFor(revisionTask.id);
     assert.strictEqual(revisionResult.status, 'succeeded');
     const changed = controlService.getSkill(alphaControlKey, { scope: 'user' });
-    assert.strictEqual(changed.trust, 'needs_review');
     assert.strictEqual(changed.enabled, false);
     assert.ok(fs.existsSync(changed.artifact.root));
     assert.strictEqual(fs.existsSync(path.join(nativeRoots[platform], 'alpha')), false);

@@ -38,6 +38,7 @@ export function canInstallSkill(skill = {}) {
 
 export function getSkillSourceTag(skill = {}) {
   if (skill?.protected || skill?.source === 'system-installed') return '系统';
+  if (skill?.source === 'shared') return 'ctx 集中管理';
   if (skill?.sourceProvider) {
     const providerLabels = {
       native: 'OMP 原生',

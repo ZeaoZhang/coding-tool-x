@@ -13,7 +13,6 @@ const { api, message } = vi.hoisted(() => ({
     toggleSkill: vi.fn(),
     getSkillLibrary: vi.fn(),
     setSkillDistribution: vi.fn(),
-    setSkillTrust: vi.fn(),
     getOmpSkillSettings: vi.fn(),
     updateOmpSkillSettings: vi.fn()
   },

@@ -74,18 +74,12 @@
         <span class="asset-summary-label">已分发</span>
         <span class="asset-summary-value">{{ distributedCount }}</span>
       </span>
-      <span class="asset-summary-item">
-        <span class="asset-summary-label">待审批</span>
-        <span class="asset-summary-value">{{ pendingCount }}</span>
-      </span>
-      <span
-        v-for="platform in platforms"
-        :key="`summary-${platform.key}`"
-        class="asset-summary-item"
-      >
-        <span class="asset-summary-label">{{ platform.label || platform.key }}</span>
-        <span class="asset-summary-value">{{ countByPlatform(platform.key) }}</span>
-      </span>
+      <n-button v-if="library.management?.enabled === false" text size="small" @click="showMigration = true">
+        设置统一管理
+      </n-button>
+      <n-button v-else-if="library.management?.enabled" text size="small" @click="openMigrationPreview">
+        扫描新安装的技能
+      </n-button>
       <n-select
         v-if="platforms.length > 1"
         v-model:value="operationPlatform"
@@ -126,20 +120,37 @@
             class="asset-card skill-library-card"
             :class="{ 'is-enabled': isDistributed(skill) }"
           >
-            <div class="asset-card-main skill-library-main" @click="openDetail(skill)">
+            <div class="asset-card-main skill-library-main">
               <div class="asset-card-top">
                 <div class="asset-card-title-stack">
                   <div class="asset-card-title-row">
                     <span class="asset-status-dot" :class="{ active: isDistributed(skill) }"></span>
-                    <span class="asset-name">{{ skill.name || skill.directory }}</span>
+                    <n-button text class="asset-name skill-detail-trigger" @click="openDetail(skill)">
+                      {{ skill.name || skill.directory }}
+                    </n-button>
                   </div>
-                  <div class="asset-tags">
-                    <n-tag v-if="skill.platform" type="info" size="tiny" :bordered="false">{{ platformLabel(skill.platform) }}</n-tag>
-                    <n-tag v-if="skill.trust === 'approved'" type="success" size="tiny" :bordered="false">已批准</n-tag>
-                    <n-tag v-else-if="skill.trust === 'blocked'" type="error" size="tiny" :bordered="false">已阻止</n-tag>
-                    <n-tag v-else-if="skill.trust === 'pending'" type="warning" size="tiny" :bordered="false">待审批</n-tag>
-                    <n-tag v-else-if="skill.trust === 'needs_review'" type="warning" size="tiny" :bordered="false">需复审</n-tag>
-                  </div>
+                  <n-popover v-if="distributionPlatforms(skill).length" trigger="click" placement="bottom-end">
+                    <template #trigger><n-button size="tiny" tertiary>分发</n-button></template>
+                    <div class="distribution-options">
+                      <label v-for="platform in distributionPlatforms(skill)" :key="platform.key" class="library-target">
+                        <n-switch
+                          size="small"
+                          :value="targetOf(skill, platform.key)?.enabled === true"
+                          :loading="isToggling(skill, platform.key)"
+                          :disabled="isTargetDisabled(skill, platform.key)"
+                          :aria-label="`${skill.name || skill.directory} 分发到 ${platform.label || platform.key}`"
+                          @update:value="value => handleDistributionToggle(skill, platform.key, value)"
+                        />
+                        {{ platform.label || platform.key }}
+                        <n-tag v-if="targetStatusMeta(skill, platform.key)" :type="targetStatusMeta(skill, platform.key).type" size="tiny" :bordered="false">
+                          {{ targetStatusMeta(skill, platform.key).label }}
+                        </n-tag>
+                      </label>
+                      <n-button v-if="stalePlatformKeys(skill).length" size="tiny" tertiary @click="handleReEnableStale(skill)">
+                        重新启用
+                      </n-button>
+                    </div>
+                  </n-popover>
                 </div>
               </div>
               <div class="asset-description" v-if="skill.description">{{ truncate(skill.description, 120) }}</div>
@@ -147,48 +158,14 @@
                 <span class="asset-meta-item mono">{{ skill.directory }}</span>
               </div>
             </div>
-            <div class="asset-card-actions skill-library-actions" @click.stop>
-              <div class="library-targets">
-                <label
-                  v-for="platform in platforms"
-                  :key="`${skill.controlKey}-${platform.key}`"
-                  class="library-target"
-                  :class="{ 'is-enabled': targetOf(skill, platform.key)?.enabled }"
-                  :title="`${platform.label || platform.key} 分发`"
-                >
-                  <n-switch
-                    size="small"
-                    :value="targetOf(skill, platform.key)?.enabled === true"
-                    :loading="isToggling(skill, platform.key)"
-                    :disabled="isTargetDisabled(skill, platform.key)"
-                    :aria-label="`${skill.name || skill.directory} 分发到 ${platform.label || platform.key}`"
-                    @update:value="value => handleDistributionToggle(skill, platform.key, value)"
-                  />
-                  <span class="library-target-label">{{ platform.label || platform.key }}</span>
-                  <n-tag
-                    v-if="targetStatusMeta(skill, platform.key)"
-                    :type="targetStatusMeta(skill, platform.key).type"
-                    size="tiny"
-                    :bordered="false"
-                  >{{ targetStatusMeta(skill, platform.key).label }}</n-tag>
-                </label>
-              </div>
-              <n-button
-                v-if="['pending', 'needs_review'].includes(skill.trust)"
-                size="tiny"
-                tertiary
-                type="warning"
-                :loading="approvingKey === skill.controlKey"
-                @click="handleApprove(skill)"
-              >审批</n-button>
-              <n-button
-                v-if="stalePlatformKeys(skill).length > 0"
-                size="tiny"
-                tertiary
-                type="warning"
-                :loading="isToggling(skill, stalePlatformKeys(skill)[0])"
-                @click="handleReEnableStale(skill)"
-              >重新启用</n-button>
+            <div v-if="activePlatforms(skill).length" class="library-targets" aria-label="正在使用此技能的 CLI">
+              <n-tag
+                v-for="platform in activePlatforms(skill)"
+                :key="platform.key"
+                size="small"
+                :bordered="false"
+                :title="platform.label || platform.key"
+              ><span class="library-target-label">{{ platform.label || platform.key }}</span></n-tag>
             </div>
           </div>
         </div>
@@ -220,12 +197,46 @@
       @updated="loadLibrary"
     />
     <OmpSkillSettingsModal v-model:visible="showOmpSettingsModal" :operation-token="ompSettingsEpoch" @saved="handleOmpSettingsSaved" />
+    <n-modal
+      :show="showMigration"
+      preset="card"
+      title="统一管理 Skills"
+      class="skill-migration-modal"
+      :closable="!migrationBusy"
+      :mask-closable="false"
+      :close-on-esc="!migrationBusy"
+      @update:show="closeMigration"
+    >
+      <p v-if="!migrationPlan">扫描各 CLI 的用户技能，将集中版本存入 ctx 数据目录。各 CLI 通过原路径的软链接读取，原版本会保留备份。</p>
+      <n-alert v-if="migrationError" type="error" role="alert">{{ migrationError }}</n-alert>
+      <p v-if="migrationPlan?.conflicts.length">这些技能存在同名版本。为每个技能选择一个版本，原有 CLI 链接都会指向所选版本。</p>
+      <div v-if="migrationPlan?.conflicts.length" class="migration-conflicts">
+        <fieldset v-for="conflict in migrationPlan.conflicts" :key="conflict.id" class="migration-conflict">
+          <legend>{{ conflict.name }}</legend>
+          <n-radio-group v-model:value="migrationSelections[conflict.id]" :name="conflict.id">
+            <n-radio v-for="candidate in conflict.candidates" :key="candidate.id" :value="candidate.id">
+              {{ candidate.label }}
+              <span class="migration-path" :title="candidate.path">{{ candidate.path }}</span>
+            </n-radio>
+          </n-radio-group>
+        </fieldset>
+      </div>
+      <template #footer>
+        <n-space justify="end">
+          <n-button :disabled="migrationBusy" @click="closeMigration">稍后</n-button>
+          <n-button v-if="migrationPlan" type="primary" :loading="migrationBusy" :disabled="!migrationReady" @click="submitMigration">
+            确认迁移
+          </n-button>
+          <n-button v-else type="primary" :loading="migrationBusy" @click="openMigrationPreview">检查并统一管理</n-button>
+        </n-space>
+      </template>
+    </n-modal>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { NButton, NIcon, NInput, NSelect, NSpin, NEmpty, NTag, NSwitch, useMessage } from 'naive-ui'
+import { NAlert, NButton, NIcon, NInput, NModal, NPopover, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NEmpty, NTag, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   AddOutline,
@@ -240,7 +251,8 @@ import {
 import {
   getSkillLibrary,
   setSkillDistribution,
-  setSkillTrust,
+  previewSkillMigration,
+  applySkillMigration,
   refreshSkills,
   getSkillRefreshTask
 } from '../api/skills'
@@ -250,6 +262,7 @@ import SkillCreateModal from './SkillCreateModal.vue'
 import SkillDetailDrawer from './SkillDetailDrawer.vue'
 import OmpSkillSettingsModal from './OmpSkillSettingsModal.vue'
 import { completeOmpSkillSettingsSave } from '../utils/omp-skill-settings'
+import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 
 const props = defineProps({
   inDrawer: { type: Boolean, default: false },
@@ -275,13 +288,22 @@ const ompSettingsEpoch = ref(0)
 const selectedSkill = ref(null)
 const detailPlatform = ref('')
 const togglingKeys = ref({})
-const approvingKey = ref('')
+const showMigration = ref(false)
+const migrationBusy = ref(false)
+const migrationPlan = ref(null)
+const migrationSelections = ref({})
+const migrationError = ref('')
+let promptedThisOpening = false
+const migrationReady = computed(() => migrationPlan.value?.conflicts.every(conflict => migrationSelections.value[conflict.id]))
 const refreshing = ref(false)
 const refreshTask = ref(null)
 const importing = ref(false)
 const loadRequestId = ref(0)
 
-const platforms = computed(() => (Array.isArray(library.value.platforms) ? library.value.platforms : []))
+const { byCapability } = useEnabledCliPlatforms()
+const platforms = computed(() => byCapability('skills').filter(platform => (
+  library.value.platforms.some(item => item.key === platform.key)
+)))
 const skills = computed(() => (Array.isArray(library.value.skills) ? library.value.skills : []))
 const platformKeySet = computed(() => new Set(platforms.value.map(platform => platform.key)))
 const supportsOperationPlatform = computed(() => platformKeySet.value.has(operationPlatform.value))
@@ -296,12 +318,10 @@ const showOmpSettings = computed(() => supportsOperationPlatform.value && operat
 const filterOptions = [
   { label: '全部', value: 'all' },
   { label: '已分发', value: 'distributed' },
-  { label: '未分发', value: 'undistributed' },
-  { label: '待审批 / 需复审', value: 'pending' }
+  { label: '未分发', value: 'undistributed' }
 ]
 
 const distributedCount = computed(() => skills.value.filter(isDistributed).length)
-const pendingCount = computed(() => skills.value.filter(skill => ['pending', 'needs_review'].includes(skill.trust)).length)
 
 const refreshStatusText = computed(() => {
   const status = refreshTask.value?.status || refreshTask.value?.state
@@ -321,7 +341,6 @@ const filteredSkills = computed(() => {
   let result = skills.value
   if (filterStatus.value === 'distributed') result = result.filter(isDistributed)
   else if (filterStatus.value === 'undistributed') result = result.filter(skill => !isDistributed(skill))
-  else if (filterStatus.value === 'pending') result = result.filter(skill => ['pending', 'needs_review'].includes(skill.trust))
   if (searchQuery.value.trim()) {
     const query = searchQuery.value.toLowerCase()
     result = result.filter(skill => (
@@ -337,7 +356,6 @@ const emptyText = computed(() => {
   if (searchQuery.value) return '没有匹配的技能'
   if (filterStatus.value === 'distributed') return '暂无已分发的技能'
   if (filterStatus.value === 'undistributed') return '暂无未分发的技能'
-  if (filterStatus.value === 'pending') return '暂无待审批的技能'
   return '技能库为空，请配置仓库源或创建技能'
 })
 
@@ -353,8 +371,12 @@ function isDistributed(skill) {
   return Object.values(skill?.targets || {}).some(target => target?.enabled === true)
 }
 
-function countByPlatform(platform) {
-  return skills.value.filter(skill => targetOf(skill, platform)?.enabled === true).length
+function activePlatforms(skill) {
+  return platforms.value.filter(platform => targetOf(skill, platform.key)?.enabled).slice(0, 4)
+}
+
+function distributionPlatforms(skill) {
+  return platforms.value.filter(platform => targetOf(skill, platform.key))
 }
 
 function toggleKey(skill, platform) {
@@ -369,16 +391,14 @@ function isTargetDisabled(skill, platform) {
   const status = targetOf(skill, platform)?.status
   // native 目录由平台自身持有，connect/断开必须走原生配置；其余拒绝态也在此拦截，
   // 避免用户操作后必然被后端拒绝。
-  return ['native', 'unsupported', 'blocked', 'conflict', 'needs_approval'].includes(status)
+  return ['native', 'unsupported', 'conflict', 'error'].includes(status)
 }
 
 const TARGET_STATUS_META = {
   native: { label: '原生', type: 'info' },
   stale: { label: '需更新', type: 'warning' },
-  blocked: { label: '已阻止', type: 'error' },
   unsupported: { label: '不支持', type: 'warning' },
   conflict: { label: '占用冲突', type: 'warning' },
-  needs_approval: { label: '待审批', type: 'warning' },
   error: { label: '异常', type: 'error' }
 }
 
@@ -387,17 +407,13 @@ function targetStatusMeta(skill, platform) {
 }
 
 function stalePlatformKeys(skill) {
-  return Object.entries(skill?.targets || {})
-    .filter(([, target]) => target?.status === 'stale')
-    .map(([platform]) => platform)
+  return platforms.value.map(platform => platform.key).filter(key => targetOf(skill, key)?.status === 'stale')
 }
 
 const REFUSAL_STATUS_META = {
-  needs_approval: { level: 'warning', text: '该技能需要先审批' },
-  blocked: { level: 'error', text: '该技能已被阻止' },
   unsupported: { level: 'error', text: '当前平台不支持该技能投影' },
   conflict: { level: 'warning', text: '目标 Skill 目录已被其他来源占用' },
-  stale: { level: 'warning', text: '该技能内容已变更，需要重新启用或审批' },
+  stale: { level: 'warning', text: '技能版本需更新，请重新启用或刷新远端' },
   native: { level: 'warning', text: '该平台使用原生技能目录，无法在此关闭' },
   projection_failed: { level: 'error', text: 'Skill 投影失败' },
   not_found: { level: 'error', text: '技能不存在，可能已被移除' },
@@ -408,8 +424,6 @@ const REFUSAL_STATUS_META = {
 
 // 即使响应带 success:true，这些 status 也代表拒绝；status 是权威状态。
 const REFUSAL_STATUSES = new Set([
-  'needs_approval',
-  'blocked',
   'unsupported',
   'conflict',
   'stale',
@@ -454,7 +468,12 @@ async function loadLibrary({ notifyError = true, silent = false } = {}) {
     libraryError.value = ''
     library.value = {
       platforms: Array.isArray(data?.platforms) ? data.platforms : [],
+      management: data?.management,
       skills: Array.isArray(data?.skills) ? data.skills : []
+    }
+    if (data?.management?.enabled === false && !promptedThisOpening && (!props.inDrawer || props.drawerVisible)) {
+      promptedThisOpening = true
+      showMigration.value = true
     }
     return true
   } catch (error) {
@@ -476,7 +495,7 @@ async function handleDistributionToggle(skill, platform, enabled) {
     return
   }
   if (isTargetDisabled(skill, platform)) {
-    message.error(target.status === 'blocked' ? '该平台目标已被阻止' : '当前平台不支持该技能投影')
+    message.warning(targetStatusMeta(skill, platform)?.label || '无法切换该 CLI 的分发状态')
     return
   }
 
@@ -517,23 +536,56 @@ async function handleReEnableStale(skill) {
   }
 }
 
-async function handleApprove(skill) {
-  if (!skill?.controlKey || !['pending', 'needs_review'].includes(skill.trust)) return
-  const platform = skill.platform || operationPlatform.value
-  approvingKey.value = skill.controlKey
+function closeMigration() {
+  if (migrationBusy.value) return
+  showMigration.value = false
+  migrationPlan.value = null
+  migrationSelections.value = {}
+  migrationError.value = ''
+}
+
+async function loadMigrationPlan() {
+  migrationPlan.value = null
+  migrationSelections.value = {}
+  migrationPlan.value = await previewSkillMigration()
+}
+
+async function openMigrationPreview() {
+  showMigration.value = true
+  migrationBusy.value = true
+  migrationError.value = ''
   try {
-    const result = await setSkillTrust(skill.controlKey, 'approved', platform, {})
-    if (result?.success === false) {
-      message.error(result.message || '审批失败')
-      return
-    }
-    skill.trust = result?.trust || 'approved'
-    message.success(`技能 "${skill.name || skill.directory}" 已批准，分发开关仍需手动开启`)
-    await loadLibrary({ notifyError: false, silent: true })
+    await loadMigrationPlan()
   } catch (error) {
-    message.error('审批失败: ' + errorText(error, '未知错误'))
+    migrationError.value = errorText(error, '无法检查技能目录')
   } finally {
-    approvingKey.value = ''
+    migrationBusy.value = false
+  }
+  if (migrationPlan.value?.conflicts.length === 0) await submitMigration()
+}
+
+async function submitMigration() {
+  if (!migrationReady.value || migrationBusy.value) return
+  migrationBusy.value = true
+  migrationError.value = ''
+  let completed = false
+  try {
+    const result = await applySkillMigration(migrationPlan.value.fingerprint, migrationSelections.value)
+    completed = true
+    message.success(result.backupPaths?.length ? '统一管理已启用，原版本备份在各技能目录旁' : '统一管理已启用')
+    await loadLibrary()
+  } catch (error) {
+    migrationError.value = errorText(error, '迁移失败')
+    if (error?.response?.data?.status === 'plan_changed') {
+      try {
+        await loadMigrationPlan()
+      } catch (previewError) {
+        migrationError.value = errorText(previewError, '无法重新检查技能目录')
+      }
+    }
+  } finally {
+    migrationBusy.value = false
+    if (completed) closeMigration()
   }
 }
 
@@ -643,6 +695,10 @@ onMounted(() => {
 
 watch(() => props.drawerVisible, value => {
   if (value) loadLibrary()
+  else {
+    promptedThisOpening = false
+    closeMigration()
+  }
 })
 
 watch(operationPlatform, platform => {
@@ -658,43 +714,48 @@ watch(operationPlatform, platform => {
 .action-btn { padding: 4px 8px; }
 .operation-platform-select { width: 132px; margin-left: auto; }
 
-.skill-library-card {
-  align-items: center;
-}
-
-.skill-library-main {
-  cursor: pointer;
-}
-
-.skill-library-actions {
-  display: flex;
+.skill-library-card.asset-card {
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
+  cursor: default;
+}
+
+.skill-library-main .asset-card-title-stack {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  width: 100%;
+}
+
+.skill-detail-trigger {
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.skill-detail-trigger :deep(.n-button__content),
+.library-target-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .library-targets {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px 10px;
-  max-width: 360px;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-primary);
 }
 
-.library-target {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.library-target.is-enabled {
-  color: var(--text-secondary);
-}
-
-.library-target-label {
-  white-space: nowrap;
-}
+.library-targets > * { min-width: 0; }
+.library-targets :deep(.n-tag__content) { min-width: 0; }
+.distribution-options { display: grid; gap: 8px; }
+.library-target { display: flex; align-items: center; gap: 8px; }
+.skill-migration-modal { width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
+.migration-conflicts { display: grid; gap: 12px; max-height: 52vh; overflow: auto; }
+.migration-conflict { min-width: 0; border: 1px solid var(--border-primary); border-radius: 6px; }
+.migration-conflict :deep(.n-radio-group) { display: grid; gap: 8px; }
+.migration-path { display: block; color: var(--text-tertiary); overflow-wrap: anywhere; }
 </style>

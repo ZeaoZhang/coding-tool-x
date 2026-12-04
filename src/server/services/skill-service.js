@@ -262,13 +262,13 @@ const PLATFORM_CONFIG = {
     cacheFile: PATHS.skillCaches.claude
   },
   codex: {
-    installDir: path.join(HOME_DIR, '.codex', 'skills'),
+    installDir: path.join(NATIVE_PATHS.codex.dir, 'skills'),
     storageDir: PATHS.localSkills.codex,
     reposFile: PATHS.skillRepos.codex,
     cacheFile: PATHS.skillCaches.codex
   },
   gemini: {
-    installDir: path.join(HOME_DIR, '.gemini', 'skills'),
+    installDir: path.join(NATIVE_PATHS.gemini.dir, 'skills'),
     storageDir: PATHS.localSkills.gemini,
     reposFile: PATHS.skillRepos.gemini,
     cacheFile: PATHS.skillCaches.gemini
@@ -288,6 +288,10 @@ const PLATFORM_CONFIG = {
     cacheFile: PATHS.skillCaches.omp
   }
 };
+
+function getNativeSkillRoot(platform) {
+  return platform === 'omp' ? getOmpPaths().skills : PLATFORM_CONFIG[platform]?.installDir;
+}
 
 class SkillService {
   constructor(
@@ -310,9 +314,7 @@ class SkillService {
     this.configDir = PATHS.config;
 
     const platformConfig = PLATFORM_CONFIG[this.platform];
-    this.installDir = this.platform === 'omp'
-      ? getOmpPaths().skills
-      : platformConfig.installDir;
+    this.installDir = getNativeSkillRoot(this.platform);
     this.storageDir = platformConfig.storageDir;
     this.reposConfigPath = platformConfig.reposFile;
     this.cachePath = platformConfig.cacheFile;
@@ -677,7 +679,6 @@ class SkillService {
       targetDirectory: skill.directory,
       cached: skill.cached !== false && skill.artifactState !== 'metadata_only',
       enabled: isRemote ? false : skill.installed !== false,
-      trust: isRemote ? 'pending' : 'approved',
       projection: {
         mode: projectionUnsupported ? 'unsupported' : projectionCapability.mode,
         sourceKey: !projectionUnsupported
@@ -709,7 +710,6 @@ class SkillService {
         managed: true,
         cached: skill.cached !== false,
         enabled: skill.enabled === true || skill.installed === true,
-        trust: skill.trust || (skill.source === 'remote' ? 'pending' : 'approved'),
         installed: skill.enabled === true || skill.installed === true
       }));
     }
@@ -759,7 +759,6 @@ class SkillService {
           artifact: { ...(entry.artifact || {}), ...candidate.artifact },
           cached: candidate.cached,
           enabled: false,
-          trust: 'needs_review',
           projection: { ...(entry.projection || {}), state: 'disabled', updatedAt: Date.now() },
           lastError: candidate.lastError || null,
           updatedAt: Date.now()
@@ -781,7 +780,7 @@ class SkillService {
           updatedAt: Date.now()
         });
       }
-      const loadable = entry.trust === 'approved' && entry.artifact?.state === 'ready';
+      const loadable = entry.artifact?.state === 'ready';
       return {
         ...skill,
         controlKey: entry.controlKey,
@@ -792,7 +791,6 @@ class SkillService {
         managed: true,
         cached: entry.cached,
         enabled: loadable && entry.enabled === true,
-        trust: entry.trust,
         artifact: entry.artifact,
         installed: loadable && entry.enabled === true,
         lastError: entry.lastError || null
@@ -896,7 +894,7 @@ class SkillService {
           && !fs.lstatSync(skillFile).isSymbolicLink()
         );
         const artifactState = available ? (entry.artifact?.state || 'ready') : 'missing';
-        const loadable = available && artifactState === 'ready' && entry.trust === 'approved';
+        const loadable = available && artifactState === 'ready';
         const source = entry.source || {};
         const sourceKind = typeof source === 'string' ? source : source.kind || 'unknown';
         const directory = String(entry.targetDirectory || source.fullDirectory || entry.name || entry.controlKey);
@@ -929,7 +927,6 @@ class SkillService {
           revision: source.revision || null,
           repoId: source.repoId || null,
           cachedAt: entry.artifact?.fetchedAt || null,
-          trust: entry.trust || 'pending',
           managed: true,
           projection: entry.projection || { mode: 'unsupported', state: 'unsupported' },
           lastError: entry.lastError || (!available ? 'Skill artifact is missing' : null),
@@ -1654,7 +1651,6 @@ class SkillService {
       targetDirectory: directory,
       cached: true,
       enabled: false,
-      trust: 'pending',
       projection: {
         mode: projectionCapability.mode,
         state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
@@ -1674,7 +1670,6 @@ class SkillService {
       artifact: registered.artifact,
       cached: true,
       enabled: false,
-      trust: 'pending',
       managed: true,
       warnings: normalized.warnings
     };
@@ -1711,7 +1706,6 @@ class SkillService {
         targetDirectory: safeDirectory,
         cached: false,
         enabled: false,
-        trust: 'pending',
         projection: {
           mode: projectionCapability.mode,
           state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
@@ -1729,7 +1723,6 @@ class SkillService {
         controlKey: registered.controlKey,
         cached: registered.cached,
         enabled: registered.enabled,
-        trust: registered.trust,
         managed: true
       };
     }
@@ -1764,7 +1757,6 @@ class SkillService {
         controlKey: existing.controlKey,
         cached: existing.cached,
         enabled: existing.enabled,
-        trust: existing.trust,
         managed: true
       };
     }
@@ -1804,7 +1796,6 @@ class SkillService {
       targetDirectory: safeDirectory,
       cached: true,
       enabled: false,
-      trust: 'pending',
       projection: {
         mode: projectionCapability.mode,
         state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
@@ -1821,7 +1812,6 @@ class SkillService {
       controlKey: registered.controlKey,
       cached: registered.cached,
       enabled: registered.enabled,
-      trust: registered.trust,
       managed: true,
       warnings: normalized.warnings
     };
@@ -1945,7 +1935,6 @@ class SkillService {
       targetDirectory: bundle.directory,
       cached: true,
       enabled: changed ? false : existing.enabled === true,
-      trust: changed ? 'needs_review' : (existing.trust || 'pending'),
       projection: changed
         ? { ...(existing?.projection || {}), mode: existing?.projection?.mode || 'native-symlink', state: 'disabled', updatedAt: Date.now() }
         : (existing?.projection || { mode: 'native-symlink', state: 'disabled', updatedAt: Date.now() }),
@@ -3580,7 +3569,6 @@ ${content}
         installed: enabled,
         enabled,
         cached: metadata.cached !== false,
-        trust: controlEntry?.trust || metadata.trust || (metadata.source === 'remote' ? 'pending' : 'approved'),
         managed: true,
         controlKey: controlEntry?.controlKey || metadata.controlKey || null,
         scope: controlEntry?.scope || scope,
@@ -3815,6 +3803,7 @@ ${content}
 
 module.exports = {
   SkillService,
+  getNativeSkillRoot,
   DEFAULT_REPOS: DEFAULT_REPOS_BY_PLATFORM.claude,
   DEFAULT_REPOS_BY_PLATFORM
 };

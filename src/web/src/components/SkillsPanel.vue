@@ -74,10 +74,6 @@
         <span class="asset-summary-label">已启用</span>
         <span class="asset-summary-value">{{ enabledCount }}</span>
       </span>
-      <span class="asset-summary-item">
-        <span class="asset-summary-label">待审批</span>
-        <span class="asset-summary-value">{{ pendingCount }}</span>
-      </span>
     </div>
 
     <!-- 搜索筛选 -->
@@ -107,7 +103,6 @@
             :toggling="!!togglingKeys[skill.controlKey || skill.key]"
             :panel-scope="props.scope"
             @toggle="handleToggle"
-            @approve="handleApprove"
           />
         </div>
       </n-spin>
@@ -150,7 +145,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { NButton, NIcon, NInput, NSelect, NSpin, NEmpty, useMessage } from 'naive-ui'
 import { ArrowBackOutline, AddOutline, GitBranchOutline, RefreshOutline, SearchOutline, ExtensionPuzzleOutline, InformationCircleOutline, CloudDownloadOutline, SettingsOutline } from '@vicons/ionicons5'
-import { getSkills, refreshSkills, getSkillRefreshTask, toggleSkill, setSkillTrust } from '../api/skills'
+import { getSkills, refreshSkills, getSkillRefreshTask, toggleSkill } from '../api/skills'
 import { setProjectSkillEnabled } from '../api/project-config'
 import { importFromClaude } from '../api/config-registry'
 import SkillCard from './SkillCard.vue'
@@ -216,8 +211,7 @@ const currentPlatformLabel = computed(() => {
 const filterOptions = [
   { label: '全部', value: 'all' },
   { label: '已启用', value: 'enabled' },
-  { label: '已关闭', value: 'disabled' },
-  { label: '待审批 / 需复审', value: 'pending' }
+  { label: '已关闭', value: 'disabled' }
 ]
 
 const enabledCount = computed(() => skills.value.filter(s => s.enabled).length)
@@ -234,13 +228,11 @@ const refreshStatusText = computed(() => {
     idle: '已完成'
   })[status] || ''
 })
-const pendingCount = computed(() => skills.value.filter(s => ['pending', 'needs_review'].includes(s.trust)).length)
 
 const filteredSkills = computed(() => {
   let result = skills.value
   if (filterStatus.value === 'enabled') result = result.filter(s => s.enabled)
   else if (filterStatus.value === 'disabled') result = result.filter(s => !s.enabled)
-  else if (filterStatus.value === 'pending') result = result.filter(s => ['pending', 'needs_review'].includes(s.trust))
   if (searchQuery.value.trim()) {
     const q = searchQuery.value.toLowerCase()
     result = result.filter(s => s.name?.toLowerCase().includes(q) || s.description?.toLowerCase().includes(q))
@@ -252,7 +244,6 @@ const emptyText = computed(() => {
   if (searchQuery.value) return '没有匹配的技能'
   if (filterStatus.value === 'enabled') return '暂无已启用的技能'
   if (filterStatus.value === 'disabled') return '暂无已关闭的技能'
-  if (filterStatus.value === 'pending') return '暂无待审批的技能'
   if (!supportsCurrentPlatform.value) return `${currentPlatformLabel.value} 暂未提供 Skills 能力`
   return '暂无可用技能，请配置仓库源'
 })
@@ -314,10 +305,6 @@ async function handleToggle(skill, enabled) {
     || skill.managed === false
     || (props.scope === 'project' && skill.sourceScope !== 'project')
   ) return
-  if (enabled && skill.trust !== 'approved') {
-    message.warning(skill.trust === 'blocked' ? '该技能已被阻止' : '该技能需要先审批')
-    return
-  }
   if (skill.projection?.state === 'unsupported') {
     message.error('当前平台不支持安全投影，无法切换该项目技能')
     return
@@ -333,14 +320,6 @@ async function handleToggle(skill, enabled) {
     const result = props.scope === 'project'
       ? await setProjectSkillEnabled(props.projectPath, currentPlatform.value, key, enabled)
       : await toggleSkill(key, enabled, currentPlatform.value, scopeOptions.value)
-    if (result.status === 'needs_approval') {
-      message.warning('该技能需要先审批')
-      return
-    }
-    if (result.status === 'blocked') {
-      message.error('该技能已被阻止')
-      return
-    }
     if (result.status === 'unsupported') {
       message.error('当前平台不支持安全投影')
       return
@@ -367,23 +346,6 @@ async function handleToggle(skill, enabled) {
   }
 }
 
-async function handleApprove(skill) {
-  if (!supportsCurrentPlatform.value) return
-  if (!skill.controlKey || !['pending', 'needs_review'].includes(skill.trust)) return
-  if (props.scope === 'project' && skill.sourceScope !== 'project') return
-  const key = skill.controlKey
-  togglingKeys.value[key] = true
-  try {
-    const result = await setSkillTrust(key, 'approved', currentPlatform.value, scopeOptions.value)
-    const currentSkill = skills.value.find(item => item.controlKey === key)
-    if (currentSkill) currentSkill.trust = result.trust
-    message.success(`技能 "${skill.name}" 已批准，当前仍保持关闭`)
-  } catch (err) {
-    message.error('审批失败: ' + (err.response?.data?.message || err.message))
-  } finally {
-    delete togglingKeys.value[key]
-  }
-}
 
 async function handleRefresh() {
   if (!supportsCurrentPlatform.value || refreshing.value) return

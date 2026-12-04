@@ -1414,7 +1414,6 @@ describe('SkillService scan-only control surface', () => {
       artifactState: 'missing',
       cached: false,
       enabled: false,
-      trust: 'needs_review',
       managed: true
     }));
   });
@@ -1429,7 +1428,6 @@ describe('SkillService scan-only control surface', () => {
     const first = await svc.scanSkills({ scope: 'user' });
     const initial = first.skills.find(skill => skill.directory === 'mutable');
     const initialHash = initial.artifact.contentHash;
-    svc.controlService.setSkillTrust({ controlKey: initial.controlKey, scope: 'user', trust: 'approved' });
     svc.controlService.setSkillEnabled({ controlKey: initial.controlKey, scope: 'user', enabled: true });
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: mutable\n---\nsecond');
     svc.clearCache({ removeFile: true });
@@ -1438,7 +1436,6 @@ describe('SkillService scan-only control surface', () => {
     const updated = second.skills.find(skill => skill.controlKey === initial.controlKey);
 
     expect(updated.artifact.contentHash).not.toBe(initialHash);
-    expect(updated.trust).toBe('needs_review');
     expect(updated.enabled).toBe(false);
     expect(fs.existsSync(path.join(svc.installDir, 'mutable'))).toBe(false);
   });
@@ -1612,7 +1609,6 @@ describe('SkillService scan-only control surface', () => {
     const second = await svc.scanSkills({ scope: 'user' });
     const updated = second.skills.find(skill => skill.controlKey === initial.controlKey);
 
-    expect(updated.trust).toBe('approved');
     expect(updated.enabled).toBe(true);
     expect(updated.artifact.root).toBe(legacyRoot);
     expect(updated.artifact.contentHash).toBe(legacyHash);
@@ -1674,7 +1670,6 @@ describe('SkillService scan-only control surface', () => {
       svc.clearCache({ removeFile: true });
       const snapshot = await svc.scanSkills({ scope: 'user' });
       const updated = snapshot.skills.find(skill => skill.controlKey === initial.controlKey);
-      expect(updated.trust).toBe('approved');
       expect(updated.enabled).toBe(true);
       expect(updated.artifact.root).toBe(previousRoot);
       expect(updated.artifact.contentHash).toBe(previousHash);
@@ -1982,10 +1977,10 @@ describe('SkillService explicit remote refresh', () => {
     }));
     expect(svc.formatAdapter.normalize).toHaveBeenCalledTimes(2);
     expect(svc.artifactStore.publishSkill).toHaveBeenCalledTimes(2);
-    expect([...controls.values()]).toEqual(expect.arrayContaining([
-      expect.objectContaining({ trust: 'needs_review', enabled: false, managed: true }),
-      expect.objectContaining({ trust: 'needs_review', enabled: false, managed: true })
-    ]));
+    expect([...controls.values()]).toEqual([
+      expect.objectContaining({ enabled: false, managed: true }),
+      expect.objectContaining({ enabled: false, managed: true })
+    ]);
   });
 
   it('stores project remote refreshes under the canonical project scope', async () => {
@@ -2043,7 +2038,6 @@ describe('SkillService explicit remote refresh', () => {
     expect(entry).toEqual(expect.objectContaining({
       scope: 'project',
       projectPath: fs.realpathSync(projectPath),
-      trust: 'needs_review',
       enabled: false
     }));
     expect(entry.sourceKey).toContain(`:project:${fs.realpathSync(projectPath)}`);
@@ -2056,7 +2050,7 @@ describe('SkillService explicit remote refresh', () => {
     }));
   });
 
-  it('preserves an approved enabled control entry when the artifact revision is unchanged', async () => {
+  it('preserves an enabled control entry when the artifact revision is unchanged', async () => {
     const { SkillService } = require('../../../src/server/services/skill-service');
     const existing = {
       controlKey: 'skill:claude:user:user:repo:repo-1:skills/demo',
@@ -2108,12 +2102,11 @@ describe('SkillService explicit remote refresh', () => {
 
     expect(registerSkill).toHaveBeenCalledWith(expect.objectContaining({
       enabled: true,
-      trust: 'approved',
       projection: expect.objectContaining({ state: 'enabled' })
     }));
   });
 
-  it('keeps an approved remote Skill when only the published artifact uses the legacy digest', async () => {
+  it('keeps a remote Skill enabled when only the published artifact uses the legacy digest', async () => {
     const { SkillService } = require('../../../src/server/services/skill-service');
     const { hashLegacyFileTree } = require('../../../src/server/services/skill-artifact-store');
     const svc = new SkillService('claude');
@@ -2173,7 +2166,6 @@ describe('SkillService explicit remote refresh', () => {
     const entry = svc.controlService.getSkill(controlKey, { scope: 'user' });
     expect(entry).toEqual(expect.objectContaining({
       enabled: true,
-      trust: 'approved',
       artifact: expect.objectContaining({
         root: legacyRoot,
         contentHash: legacyHash,
@@ -2183,7 +2175,7 @@ describe('SkillService explicit remote refresh', () => {
     expect(fs.readFileSync(path.join(legacyRoot, 'asset.bin'))).toEqual(Buffer.from('A\0B'));
   });
 
-  it('keeps an approved remote Skill published with the previous digest across repeated refreshes', async () => {
+  it('keeps a remote Skill enabled across repeated refreshes with the previous digest', async () => {
     const { SkillService } = require('../../../src/server/services/skill-service');
     const { hashFileTree, hashPreviousFileTree } = require('../../../src/server/services/skill-artifact-store');
     const svc = new SkillService('claude');
@@ -2243,7 +2235,6 @@ describe('SkillService explicit remote refresh', () => {
       const entry = svc.controlService.getSkill(controlKey, { scope: 'user' });
       expect(entry).toEqual(expect.objectContaining({
         enabled: true,
-        trust: 'approved',
         artifact: expect.objectContaining({
           root: previousRoot,
           contentHash: previousHash,

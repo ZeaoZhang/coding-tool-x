@@ -254,8 +254,7 @@ describe('SkillLibraryService', () => {
       name: 'alpha',
       directory: 'alpha',
       description: 'alpha description',
-      platform: 'claude',
-      trust: 'approved'
+      platform: 'claude'
     }));
     expect(alpha.targets.claude).toEqual({ enabled: true, status: 'native' });
     expect(alpha.targets.codex).toEqual({ enabled: true, status: 'enabled' });
@@ -350,8 +349,7 @@ describe('SkillLibraryService', () => {
       platform: 'codex',
       sourceKey: claude.sourceKey,
       targetDirectory: 'alpha',
-      enabled: true,
-      trust: 'approved'
+      enabled: true
     }));
     expect(target.source.distributedFrom).toBe(claude.controlKey);
     expect(target.projection.distributionSourceControlKey).toBe(claude.controlKey);
@@ -359,14 +357,13 @@ describe('SkillLibraryService', () => {
     expect(projection.links.get('codex\0alpha')).toBe('/artifacts/claude/alpha/v1');
   });
 
-  test('refuses distribution when the source has not been approved', () => {
+  test('distributes a cached source without approval and leaves its own CLI off', () => {
     const claude = makeEntry({
       platform: 'claude',
       directory: 'alpha',
       sourceKey: 'repo:alpha',
       root: '/artifacts/claude/alpha/v1',
-      enabled: false,
-      trust: 'needs_review'
+      enabled: false
     });
     controlService.registerSkill(claude);
 
@@ -376,13 +373,9 @@ describe('SkillLibraryService', () => {
       enabled: true
     });
 
-    expect(result).toEqual(expect.objectContaining({
-      success: false,
-      status: 'needs_approval'
-    }));
-    expect(controlService.getSkill(distributionControlKey('codex', claude.controlKey), {
-      scope: 'user'
-    })).toBeNull();
+    expect(result).toEqual({ success: true, status: 'enabled' });
+    expect(projection.links.get('codex\0alpha')).toBe('/artifacts/claude/alpha/v1');
+    expect(projection.links.has('claude\0alpha')).toBe(false);
   });
 
   test('does not rewrite an enabled target artifact before unlinking the old link', () => {
@@ -515,39 +508,6 @@ describe('SkillLibraryService', () => {
     snapshot = service.listLibrary();
     expect(snapshot.skills).toHaveLength(1);
     expect(snapshot.skills[0].targets.codex).toEqual({ enabled: true, status: 'enabled' });
-  });
-
-  test('aggregates and propagates trust across a grouped source identity', () => {
-    const claude = makeEntry({
-      platform: 'claude',
-      directory: 'reviewed',
-      sourceKey: 'repo:github:org/repo:reviewed',
-      root: '/artifacts/claude/reviewed/v1',
-      enabled: false,
-      trust: 'approved'
-    });
-    const codex = makeEntry({
-      platform: 'codex',
-      directory: 'reviewed',
-      sourceKey: 'repo:github:org/repo:reviewed',
-      root: '/artifacts/codex/reviewed/v1',
-      enabled: false,
-      trust: 'needs_review'
-    });
-    controlService.registerSkill(claude);
-    controlService.registerSkill(codex);
-
-    expect(service.listLibrary().skills[0].trust).toBe('needs_review');
-
-    const result = service.setTrust({ controlKey: claude.controlKey, trust: 'approved' });
-
-    expect(result).toEqual(expect.objectContaining({
-      trust: 'approved',
-      affectedControlKeys: [claude.controlKey, codex.controlKey]
-    }));
-    expect(controlService.getSkill(claude.controlKey, { scope: 'user' }).trust).toBe('approved');
-    expect(controlService.getSkill(codex.controlKey, { scope: 'user' }).trust).toBe('approved');
-    expect(service.listLibrary().skills[0].trust).toBe('approved');
   });
 
   test('reports unsupported destinations and refuses to fake success', () => {

@@ -11,10 +11,6 @@
             <n-tag v-if="skill.enabled" type="success" size="tiny" :bordered="false">已启用</n-tag>
             <n-tag v-else type="default" size="tiny" :bordered="false">已关闭</n-tag>
             <n-tag v-if="skill.cached" type="info" size="tiny" :bordered="false">已缓存</n-tag>
-            <n-tag v-if="skill.trust === 'approved'" type="success" size="tiny" :bordered="false">已批准</n-tag>
-            <n-tag v-if="skill.trust === 'blocked'" type="error" size="tiny" :bordered="false">已阻止</n-tag>
-            <n-tag v-if="skill.trust === 'pending'" type="warning" size="tiny" :bordered="false">待审批</n-tag>
-            <n-tag v-if="skill.trust === 'needs_review'" type="warning" size="tiny" :bordered="false">需复审</n-tag>
             <n-tag v-if="skill.protected" type="default" size="tiny" :bordered="false">受保护</n-tag>
             <n-tag v-if="skill.projection?.state === 'unsupported'" type="warning" size="tiny" :bordered="false">不支持投影</n-tag>
             <n-tag v-if="getSkillSourceTag(skill)" type="info" size="tiny" :bordered="false">{{ getSkillSourceTag(skill) }}</n-tag>
@@ -38,17 +34,10 @@
     </div>
     </div>
     <div class="asset-card-actions" @click.stop>
-      <n-button
-        v-if="['pending', 'needs_review'].includes(skill.trust) && !(panelScope === 'project' && skill.sourceScope !== 'project')"
-        size="small"
-        tertiary
-        type="warning"
-        @click="$emit('approve', skill)"
-      >审批</n-button>
       <n-switch
         :value="skill.enabled"
         :loading="toggling"
-        :disabled="skill.protected || skill.readonly || skill.managed === false || !skill.cached || skill.trust !== 'approved' || skill.projection?.state === 'unsupported' || (panelScope === 'project' && skill.sourceScope !== 'project')"
+        :disabled="skill.protected || skill.readonly || skill.managed === false || !skill.cached || skill.projection?.state === 'unsupported' || (panelScope === 'project' && skill.sourceScope !== 'project')"
         :aria-label="`${skill.name} 开关`"
         @update:value="$emit('toggle', skill, $event)"
       />
@@ -57,7 +46,7 @@
 </template>
 
 <script setup>
-import { NTag, NButton, NSwitch } from 'naive-ui'
+import { NTag, NSwitch } from 'naive-ui'
 import {
   getSkillSourceLink,
   getSkillSourceLinkLabel,
@@ -71,7 +60,7 @@ defineProps({
   panelScope: { type: String, default: 'user' }
 })
 
-defineEmits(['click', 'toggle', 'approve'])
+defineEmits(['click', 'toggle'])
 
 function truncate(text, len) {
   return text?.length > len ? text.slice(0, len) + '...' : text

@@ -141,8 +141,7 @@ describe('SkillLibraryService native discovery', () => {
       name: 'Review Guide',
       directory: 'review-guide',
       description: 'Fresh native guide',
-      platform: 'claude',
-      trust: 'approved'
+      platform: 'claude'
     }));
     expect(snapshot.skills[0].targets.claude).toEqual({ enabled: true, status: 'native' });
     expect(snapshot.skills[0].targets.omp).toEqual({ enabled: false, status: 'disabled' });
@@ -154,7 +153,6 @@ describe('SkillLibraryService native discovery', () => {
     expect(entries[0]).toEqual(expect.objectContaining({
       platform: 'claude',
       targetDirectory: 'review-guide',
-      trust: 'approved',
       enabled: true
     }));
 
