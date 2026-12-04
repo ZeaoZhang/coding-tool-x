@@ -45,7 +45,6 @@ vi.mock('naive-ui', async () => {
   return {
     ...actual,
     useMessage: () => messages,
-    NPopover: { template: '<div><slot name="trigger" /><slot /></div>' },
     NModal: { props: ['show'], template: '<section v-if="show"><slot /><slot name="footer" /></section>' },
     NSwitch: {
       props: ['value', 'loading', 'disabled'],
@@ -108,7 +107,9 @@ describe('SkillLibraryPanel unified distribution', () => {
     expect(api.getSkillLibrary).toHaveBeenCalledTimes(1)
     expect(api.refreshSkills).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Demo')
-    expect(wrapper.get('.library-targets').text()).toBe('Claude')
+    const footer = wrapper.get('.library-targets')
+    expect(footer.text()).toBe('ClaudeCodex')
+    expect(footer.findAll('.n-switch').map(item => item.attributes('data-value'))).toEqual(['true', 'false'])
   })
 
   test('renders native targets as immutable and non-native targets as toggles', async () => {
@@ -118,7 +119,7 @@ describe('SkillLibraryPanel unified distribution', () => {
     const switches = wrapper.findAll('.n-switch')
     expect(switches[0].attributes('disabled')).toBeDefined()
     expect(switches[1].attributes('disabled')).toBeUndefined()
-    expect(wrapper.text()).toContain('原生')
+    expect(switches[0].attributes('aria-label')).toContain('原生')
   })
 
   test('PUTs the source controlKey and destination platform when a distribution changes', async () => {

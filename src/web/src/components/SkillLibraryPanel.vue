@@ -129,28 +129,6 @@
                       {{ skill.name || skill.directory }}
                     </n-button>
                   </div>
-                  <n-popover v-if="distributionPlatforms(skill).length" trigger="click" placement="bottom-end">
-                    <template #trigger><n-button size="tiny" tertiary>分发</n-button></template>
-                    <div class="distribution-options">
-                      <label v-for="platform in distributionPlatforms(skill)" :key="platform.key" class="library-target">
-                        <n-switch
-                          size="small"
-                          :value="targetOf(skill, platform.key)?.enabled === true"
-                          :loading="isToggling(skill, platform.key)"
-                          :disabled="isTargetDisabled(skill, platform.key)"
-                          :aria-label="`${skill.name || skill.directory} 分发到 ${platform.label || platform.key}`"
-                          @update:value="value => handleDistributionToggle(skill, platform.key, value)"
-                        />
-                        {{ platform.label || platform.key }}
-                        <n-tag v-if="targetStatusMeta(skill, platform.key)" :type="targetStatusMeta(skill, platform.key).type" size="tiny" :bordered="false">
-                          {{ targetStatusMeta(skill, platform.key).label }}
-                        </n-tag>
-                      </label>
-                      <n-button v-if="stalePlatformKeys(skill).length" size="tiny" tertiary @click="handleReEnableStale(skill)">
-                        重新启用
-                      </n-button>
-                    </div>
-                  </n-popover>
                 </div>
               </div>
               <div class="asset-description" v-if="skill.description">{{ truncate(skill.description, 120) }}</div>
@@ -158,14 +136,28 @@
                 <span class="asset-meta-item mono">{{ skill.directory }}</span>
               </div>
             </div>
-            <div v-if="activePlatforms(skill).length" class="library-targets" aria-label="正在使用此技能的 CLI">
-              <n-tag
-                v-for="platform in activePlatforms(skill)"
-                :key="platform.key"
-                size="small"
-                :bordered="false"
-                :title="platform.label || platform.key"
-              ><span class="library-target-label">{{ platform.label || platform.key }}</span></n-tag>
+            <div v-if="distributionPlatforms(skill).length" class="library-targets" aria-label="CLI 分发开关">
+              <div v-for="platform in distributionPlatforms(skill)" :key="platform.key" class="library-target">
+                <label class="library-target-control" :title="targetLabel(skill, platform.key)">
+                  <n-switch
+                    size="small"
+                    :value="targetOf(skill, platform.key)?.enabled === true"
+                    :loading="isToggling(skill, platform.key)"
+                    :disabled="isTargetDisabled(skill, platform.key)"
+                    :aria-label="`${skill.name || skill.directory} 分发到 ${targetLabel(skill, platform.key)}`"
+                    @update:value="value => handleDistributionToggle(skill, platform.key, value)"
+                  />
+                  <span class="library-target-label">{{ platformLabel(platform.key) }}</span>
+                </label>
+                <n-button
+                  v-if="targetOf(skill, platform.key)?.status === 'stale'"
+                  text
+                  size="tiny"
+                  :disabled="isToggling(skill, platform.key)"
+                  :aria-label="`更新 ${platformLabel(platform.key)} 使用的 Skill`"
+                  @click="handleDistributionToggle(skill, platform.key, true)"
+                >更新</n-button>
+              </div>
             </div>
           </div>
         </div>
@@ -236,7 +228,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { NAlert, NButton, NIcon, NInput, NModal, NPopover, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NEmpty, NTag, NSwitch, useMessage } from 'naive-ui'
+import { NAlert, NButton, NIcon, NInput, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NEmpty, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   AddOutline,
@@ -371,12 +363,8 @@ function isDistributed(skill) {
   return Object.values(skill?.targets || {}).some(target => target?.enabled === true)
 }
 
-function activePlatforms(skill) {
-  return platforms.value.filter(platform => targetOf(skill, platform.key)?.enabled).slice(0, 4)
-}
-
 function distributionPlatforms(skill) {
-  return platforms.value.filter(platform => targetOf(skill, platform.key))
+  return platforms.value.filter(platform => targetOf(skill, platform.key)).slice(0, 4)
 }
 
 function toggleKey(skill, platform) {
@@ -394,20 +382,18 @@ function isTargetDisabled(skill, platform) {
   return ['native', 'unsupported', 'conflict', 'error'].includes(status)
 }
 
-const TARGET_STATUS_META = {
-  native: { label: '原生', type: 'info' },
-  stale: { label: '需更新', type: 'warning' },
-  unsupported: { label: '不支持', type: 'warning' },
-  conflict: { label: '占用冲突', type: 'warning' },
-  error: { label: '异常', type: 'error' }
+const TARGET_STATUS_LABELS = {
+  native: '原生',
+  stale: '需更新',
+  unsupported: '不支持',
+  conflict: '占用冲突',
+  error: '异常'
 }
 
-function targetStatusMeta(skill, platform) {
-  return TARGET_STATUS_META[targetOf(skill, platform)?.status] || null
-}
-
-function stalePlatformKeys(skill) {
-  return platforms.value.map(platform => platform.key).filter(key => targetOf(skill, key)?.status === 'stale')
+function targetLabel(skill, platform) {
+  const label = platformLabel(platform)
+  const status = TARGET_STATUS_LABELS[targetOf(skill, platform)?.status]
+  return status ? `${label}（${status}）` : label
 }
 
 const REFUSAL_STATUS_META = {
@@ -495,7 +481,7 @@ async function handleDistributionToggle(skill, platform, enabled) {
     return
   }
   if (isTargetDisabled(skill, platform)) {
-    message.warning(targetStatusMeta(skill, platform)?.label || '无法切换该 CLI 的分发状态')
+    message.warning(TARGET_STATUS_LABELS[target.status] || '无法切换该 CLI 的分发状态')
     return
   }
 
@@ -527,12 +513,6 @@ async function handleDistributionToggle(skill, platform, enabled) {
     await loadLibrary({ notifyError: false, silent: true })
   } finally {
     delete togglingKeys.value[key]
-  }
-}
-
-async function handleReEnableStale(skill) {
-  for (const platform of stalePlatformKeys(skill)) {
-    await handleDistributionToggle(skill, platform, true)
   }
 }
 
@@ -720,14 +700,6 @@ watch(operationPlatform, platform => {
   cursor: default;
 }
 
-.skill-library-main .asset-card-title-stack {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-}
-
 .skill-detail-trigger {
   min-width: 0;
   justify-content: flex-start;
@@ -743,16 +715,23 @@ watch(operationPlatform, platform => {
 
 .library-targets {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   padding-top: 8px;
   border-top: 1px solid var(--border-primary);
 }
 
-.library-targets > * { min-width: 0; }
-.library-targets :deep(.n-tag__content) { min-width: 0; }
-.distribution-options { display: grid; gap: 8px; }
-.library-target { display: flex; align-items: center; gap: 8px; }
+.library-target,
+.library-target-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.library-target-control :deep(.n-switch),
+.library-target > .n-button { flex: none; }
+.library-target-label { font-size: 12px; }
 .skill-migration-modal { width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
 .migration-conflicts { display: grid; gap: 12px; max-height: 52vh; overflow: auto; }
 .migration-conflict { min-width: 0; border: 1px solid var(--border-primary); border-radius: 6px; }

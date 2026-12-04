@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 ### Added
-- **跨 CLI Skill 分发** - 顶部技能库在卡片底部单行展示最多四个正在使用该技能的 CLI。确认统一管理后，用户级技能迁移到 ctx 数据目录，原路径改为软链接。须逐个选择同名技能版本，原件保留在各技能目录旁。
+- **跨 CLI Skill 分发** - 顶部技能库在卡片底部单行展示最多四个已配置 CLI 的分发开关。确认统一管理后，用户级技能迁移到 ctx 数据目录，原路径改为软链接。须逐个选择同名技能版本，原件保留在各技能目录旁。
 - **配置驱动的平台 Registry** - 新增 Manifest 校验、allowlisted capability driver、`~/.cc-tool/config/platforms.json` 用户扩展和安全的 `GET /api/platforms` 公共目录；符合通用协议的 CLI 可通过受控 Manifest / driver 扩展，但不会自动获得任意平台的完整能力。
 - **Registry-backed CLI / Web UI 路由** - 代理、日志、统计、端口配置、Dashboard 聚合和前端平台元数据改为从 Registry 派生，同时保留旧 CLI/API facade、OMP managed mode 与现有测试 mock seam。
 - **项目级配置控制** - 在项目历史会话页管理原生项目指令、Skills 和 MCP，配置按项目 realpath 隔离并保留用户级配置。
