@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-03",
+  "lastUpdated": "2026-12-05",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -226,6 +226,7 @@
     "qwen3.8-flash": "alibaba/qwen3.8-flash",
     "qwen3.8-max": "alibaba/qwen3.8-max",
     "qwen3.8-omni-flash": "alibaba/qwen3.8-omni-flash",
+    "qwen4-35b-a3b": "alibaba/qwen4-35b-a3b",
     "qwen4-max": "alibaba/qwen4-max"
   },
   "models": {
@@ -1478,6 +1479,32 @@
       "provider": "alibaba",
       "reasoning": true,
       "sourceId": "alibaba/qwen3.8-omni-flash",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "alibaba/qwen4-35b-a3b": {
+      "id": "alibaba/qwen4-35b-a3b",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 262144
+      },
+      "name": "Qwen4 35B-A3B",
+      "pricing": {
+        "cacheCreation": 0.075,
+        "cacheRead": 0.003,
+        "input": 0.06,
+        "output": 0.36
+      },
+      "provider": "alibaba",
+      "reasoning": true,
+      "sourceId": "alibaba/qwen4-35b-a3b",
       "supportsTools": true,
       "toolTypes": [
         "opencode",
