@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-05",
+  "lastUpdated": "2026-12-07",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -1523,10 +1523,10 @@
       },
       "name": "Qwen4 Max",
       "pricing": {
-        "cacheCreation": 1.875,
-        "cacheRead": 0.075,
-        "input": 1.5,
-        "output": 4.5
+        "cacheCreation": 1.767,
+        "cacheRead": 0.071,
+        "input": 1.413,
+        "output": 4.24
       },
       "provider": "alibaba",
       "reasoning": true,
