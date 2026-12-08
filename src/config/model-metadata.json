@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-07",
+  "lastUpdated": "2026-12-08",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -1394,10 +1394,10 @@
       },
       "name": "Qwen3.7 Plus",
       "pricing": {
-        "cacheCreation": 0.5,
-        "cacheRead": 0.08,
-        "input": 0.4,
-        "output": 1.6
+        "cacheCreation": 0.344,
+        "cacheRead": 0.056,
+        "input": 0.276,
+        "output": 1.101
       },
       "provider": "alibaba",
       "reasoning": true,
@@ -1420,10 +1420,10 @@
       },
       "name": "Qwen3.8 Flash",
       "pricing": {
-        "cacheCreation": 0.2,
-        "cacheRead": 0.016,
-        "input": 0.15,
-        "output": 0.47
+        "cacheCreation": 0.177,
+        "cacheRead": 0.014,
+        "input": 0.113,
+        "output": 0.382
       },
       "provider": "alibaba",
       "reasoning": true,
