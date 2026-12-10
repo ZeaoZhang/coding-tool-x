@@ -6,7 +6,7 @@
           <n-h2 style="margin: 0;">我的项目</n-h2>
           <n-text depth="3">选择一个项目查看会话（共 {{ store.projectsPagination.total || store.projects.length }} 个）</n-text>
         </div>
-        <n-space>
+        <div class="project-tools">
           <n-button type="primary" size="medium" @click="handleNewProjectCommand" title="复制基础启动命令">
             <template #icon>
               <n-icon><AddOutline /></n-icon>
@@ -23,7 +23,7 @@
               <n-icon><SearchOutline /></n-icon>
             </template>
           </n-input>
-        </n-space>
+        </div>
       </div>
 
       <!-- Scrollable Content -->
@@ -468,7 +468,8 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 12px 24px;
   position: relative;
 }
 
@@ -483,7 +484,7 @@ onUnmounted(() => {
 }
 
 .header-text {
-  flex: 1;
+  flex: 1 0 min(100%, 15rem);
 }
 
 .header-text :deep(.n-h2) {
@@ -503,9 +504,40 @@ onUnmounted(() => {
   background-clip: text;
 }
 
+.project-tools {
+  display: flex;
+  flex: 1 1 24rem;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
 .search-input {
-  width: 320px;
-  flex-shrink: 0;
+  flex: 1 1 14rem;
+  min-width: 0;
+  max-width: 320px;
+}
+
+@media (max-width: 640px) {
+  .header {
+    padding: 12px 16px;
+  }
+
+  .header-text :deep(.n-h2) {
+    font-size: 20px;
+  }
+
+  .project-tools {
+    justify-content: flex-start;
+  }
+
+  .search-input {
+    max-width: none;
+  }
+
+  .project-list-container .content {
+    padding: 12px 16px;
+  }
 }
 
 .search-input :deep(.n-input) {
@@ -545,7 +577,7 @@ onUnmounted(() => {
 
 .projects-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 12px;
 }
 

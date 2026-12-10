@@ -352,6 +352,12 @@ onUnmounted(() => {
   border-left: 1px solid var(--border-primary);
 }
 
+.right-panel.in-channel-drawer {
+  width: 100%;
+  min-width: 0;
+  border-left: 0;
+}
+
 /* ========== 顶部工具栏 ========== */
 .toolbar-section {
   flex-shrink: 0;
@@ -508,12 +514,12 @@ onUnmounted(() => {
 
 /* ========== 响应式 ========== */
 @media (max-width: 1024px) {
-  .right-panel { width: 420px; min-width: 420px; }
+  .panel-header { gap: 8px; flex-wrap: wrap; }
+  .header-title { flex-wrap: wrap; }
   .logs-section { flex: 0 0 300px; min-height: 300px; max-height: 300px; }
 }
 
 @media (max-width: 768px) {
-  .right-panel { width: 100%; min-width: 100%; }
   .toolbar-section { padding: 8px 12px; }
   .toolbar-label { font-size: 11px; }
   .logs-section { flex: 0 0 260px; min-height: 260px; max-height: 260px; }

@@ -23,7 +23,7 @@
           <template #icon><n-icon><GitBranchOutline /></n-icon></template>
           仓库
         </n-button>
-        <n-button text :focusable="false" @click="handleImport" :loading="importing" :disabled="!supportsOperationPlatform || operationPlatform !== 'claude'" class="action-btn">
+        <n-button v-if="platformKeySet.has('claude')" text :focusable="false" @click="handleImport" :loading="importing" class="action-btn">
           <template #icon><n-icon><CloudDownloadOutline /></n-icon></template>
           导入
         </n-button>
@@ -49,7 +49,7 @@
           <template #icon><n-icon><GitBranchOutline /></n-icon></template>
           仓库
         </n-button>
-        <n-button text :focusable="false" @click="handleImport" :loading="importing" :disabled="!supportsOperationPlatform || operationPlatform !== 'claude'" class="action-btn">
+        <n-button v-if="platformKeySet.has('claude')" text :focusable="false" @click="handleImport" :loading="importing" class="action-btn">
           <template #icon><n-icon><CloudDownloadOutline /></n-icon></template>
           导入
         </n-button>
@@ -80,14 +80,6 @@
       <n-button v-else-if="library.management?.enabled" text size="small" @click="openMigrationPreview">
         扫描新安装的技能
       </n-button>
-      <n-select
-        v-if="platforms.length > 1"
-        v-model:value="operationPlatform"
-        :options="operationPlatformOptions"
-        size="tiny"
-        class="operation-platform-select"
-        aria-label="操作平台"
-      />
     </div>
 
     <!-- 搜索筛选 -->
@@ -95,7 +87,6 @@
       <n-input v-model:value="searchQuery" placeholder="搜索技能名称、描述或目录" clearable size="small" class="asset-search">
         <template #prefix><n-icon><SearchOutline /></n-icon></template>
       </n-input>
-      <n-select v-model:value="filterStatus" :options="filterOptions" size="small" class="asset-filter" />
     </div>
 
     <!-- 内容区域 -->
@@ -193,7 +184,7 @@
       :show="showMigration"
       preset="card"
       title="统一管理 Skills"
-      class="skill-migration-modal"
+      style="width: min(560px, calc(100vw - 32px))"
       :closable="!migrationBusy"
       :mask-closable="false"
       :close-on-esc="!migrationBusy"
@@ -201,7 +192,19 @@
     >
       <p v-if="!migrationPlan">扫描各 CLI 的用户技能，将集中版本存入 ctx 数据目录。各 CLI 通过原路径的软链接读取，原版本会保留备份。</p>
       <n-alert v-if="migrationError" type="error" role="alert">{{ migrationError }}</n-alert>
-      <p v-if="migrationPlan?.conflicts.length">这些技能存在同名版本。为每个技能选择一个版本，原有 CLI 链接都会指向所选版本。</p>
+      <template v-if="migrationPlan?.conflicts.length">
+        <p>为同名技能选择统一版本。可以优先采用某个 CLI 的版本，剩余冲突可逐项选择。</p>
+        <div v-if="migrationSourceOptions.length" class="migration-source" role="group" aria-label="优先技能来源">
+          <n-button
+            v-for="source in migrationSourceOptions"
+            :key="source.key"
+            size="small"
+            secondary
+            :disabled="migrationBusy"
+            @click="selectMigrationSource(source.key)"
+          >优先 {{ source.label }}</n-button>
+        </div>
+      </template>
       <div v-if="migrationPlan?.conflicts.length" class="migration-conflicts">
         <fieldset v-for="conflict in migrationPlan.conflicts" :key="conflict.id" class="migration-conflict">
           <legend>{{ conflict.name }}</legend>
@@ -228,7 +231,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { NAlert, NButton, NIcon, NInput, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NEmpty, NSwitch, useMessage } from 'naive-ui'
+import { NAlert, NButton, NIcon, NInput, NModal, NRadio, NRadioGroup, NSpace, NSpin, NEmpty, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   AddOutline,
@@ -270,7 +273,6 @@ const loading = ref(false)
 const libraryError = ref('')
 const library = ref({ platforms: [], skills: [] })
 const searchQuery = ref('')
-const filterStatus = ref('all')
 const operationPlatform = ref(String(props.platform || '').trim().toLowerCase() || 'claude')
 const showRepoManager = ref(false)
 const showCreateModal = ref(false)
@@ -302,18 +304,17 @@ const skills = computed(() => library.value.skills.filter(skill => (
 const platformKeySet = computed(() => new Set(platforms.value.map(platform => platform.key)))
 const supportsOperationPlatform = computed(() => platformKeySet.value.has(operationPlatform.value))
 
-const operationPlatformOptions = computed(() => platforms.value.map(platform => ({
-  label: platform.label || platform.key,
-  value: platform.key
-})))
+const migrationSourceOptions = computed(() => {
+  const keys = new Set()
+  for (const conflict of migrationPlan.value?.conflicts ?? []) {
+    for (const candidate of conflict.candidates) {
+      for (const key of candidate.platforms ?? [candidate.platform]) keys.add(key)
+    }
+  }
+  return platforms.value.filter(platform => keys.has(platform.key))
+})
 
 const showOmpSettings = computed(() => supportsOperationPlatform.value && operationPlatform.value === 'omp')
-
-const filterOptions = [
-  { label: '全部', value: 'all' },
-  { label: '已分发', value: 'distributed' },
-  { label: '未分发', value: 'undistributed' }
-]
 
 const distributedCount = computed(() => skills.value.filter(isDistributed).length)
 
@@ -333,8 +334,6 @@ const refreshStatusText = computed(() => {
 
 const filteredSkills = computed(() => {
   let result = skills.value
-  if (filterStatus.value === 'distributed') result = result.filter(isDistributed)
-  else if (filterStatus.value === 'undistributed') result = result.filter(skill => !isDistributed(skill))
   if (searchQuery.value.trim()) {
     const query = searchQuery.value.toLowerCase()
     result = result.filter(skill => (
@@ -349,8 +348,6 @@ const filteredSkills = computed(() => {
 const emptyText = computed(() => {
   if (!platforms.value.length) return '暂无已启用且支持技能管理的 CLI'
   if (searchQuery.value) return '没有匹配的技能'
-  if (filterStatus.value === 'distributed') return '暂无已分发的技能'
-  if (filterStatus.value === 'undistributed') return '暂无未分发的技能'
   return '技能库为空，请配置仓库源或创建技能'
 })
 
@@ -527,6 +524,17 @@ function closeMigration() {
   migrationError.value = ''
 }
 
+function selectMigrationSource(platform) {
+  const selections = { ...migrationSelections.value }
+  for (const conflict of migrationPlan.value.conflicts) {
+    const matches = conflict.candidates.filter(candidate => (
+      (candidate.platforms ?? [candidate.platform]).includes(platform)
+    ))
+    if (matches.length === 1) selections[conflict.id] = matches[0].id
+  }
+  migrationSelections.value = selections
+}
+
 async function loadMigrationPlan() {
   migrationPlan.value = null
   migrationSelections.value = {}
@@ -573,7 +581,7 @@ async function submitMigration() {
 }
 
 async function handleImport() {
-  if (!supportsOperationPlatform.value || operationPlatform.value !== 'claude') return
+  if (!platformKeySet.value.has('claude')) return
   importing.value = true
   try {
     const result = await importFromClaude('skills')
@@ -633,7 +641,7 @@ function openOmpSettings() {
 }
 
 async function handleOmpSettingsSaved(_settings, operationToken) {
-  if (operationPlatform.value !== 'omp' || !showOmpSettingsModal.value || operationToken !== ompSettingsEpoch.value) return
+  if (!showOmpSettings.value || !showOmpSettingsModal.value || operationToken !== ompSettingsEpoch.value) return
   showOmpSettingsModal.value = false
   const refreshed = await completeOmpSkillSettingsSave(() => {}, loadLibrary)
   if (operationToken !== ompSettingsEpoch.value) return
@@ -693,7 +701,6 @@ watch(operationPlatform, platform => {
 <style scoped>
 .back-btn { padding: 4px; }
 .action-btn { padding: 4px 8px; }
-.operation-platform-select { width: 132px; margin-left: auto; }
 
 .asset-summary { flex-wrap: wrap; }
 
@@ -743,7 +750,7 @@ watch(operationPlatform, platform => {
   }
 }
 
-.skill-migration-modal { width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
+.migration-source { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .migration-conflicts { display: grid; gap: 12px; max-height: 52vh; overflow: auto; }
 .migration-conflict { min-width: 0; border: 1px solid var(--border-primary); border-radius: 6px; }
 .migration-conflict :deep(.n-radio-group) { display: grid; gap: 8px; }

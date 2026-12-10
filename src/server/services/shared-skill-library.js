@@ -180,7 +180,11 @@ class SharedSkillLibrary {
       const candidates = [...group.candidates.values()];
       if (candidates.length > 1) {
         conflicts.push({ id: group.id, name: group.name, candidates: candidates.map(item => ({
-          id: item.id, platform: item.platform, label: item.label, path: item.file
+          id: item.id,
+          platform: item.platform,
+          platforms: [...new Set(item.locations.map(location => location.platform))],
+          label: item.label,
+          path: item.file
         })) });
       }
       fingerprint.push(group.id, group.entry || null);

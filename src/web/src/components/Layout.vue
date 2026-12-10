@@ -94,6 +94,12 @@
       </div>
 
       <div class="header-actions">
+        <HeaderButton
+          v-if="useChannelDrawer && shouldShowRightPanel"
+          :icon="OptionsOutline"
+          :tooltip="channelDrawerTitle"
+          @click="showChannelDrawer = true"
+        />
         <!-- Env Conflict Warning -->
         <n-tooltip v-if="envConflicts.length > 0" trigger="hover">
           <template #trigger>
@@ -189,7 +195,7 @@
       <!-- Right Panel (Global) - Only show if not on home page and at least one panel is enabled -->
       <!-- 首页不显示过渡动画，避免页面从窄变宽的卡顿感 -->
       <RightPanel
-        v-if="shouldShowRightPanel"
+        v-if="shouldShowRightPanel && !useChannelDrawer"
         :show-channels="showChannels"
         :show-logs="showLogs"
         :proxy-running="effectiveProxyRunning"
@@ -198,6 +204,24 @@
         @show-recent="openRecentDrawer"
       />
     </div>
+
+    <n-drawer
+      v-if="shouldShowRightPanel && useChannelDrawer"
+      v-model:show="showChannelDrawer"
+      :width="channelDrawerWidth"
+    >
+      <n-drawer-content :title="channelDrawerTitle" closable :body-content-style="{ padding: 0 }">
+        <RightPanel
+          class="in-channel-drawer"
+          :show-channels="showChannels"
+          :show-logs="showLogs"
+          :proxy-running="effectiveProxyRunning"
+          :proxy-loading="effectiveProxyLoading"
+          @proxy-toggle="handleProxyToggle"
+          @show-recent="openRecentDrawer"
+        />
+      </n-drawer-content>
+    </n-drawer>
 
     <!-- Recent Sessions Drawer -->
     <RecentSessionsDrawer v-if="isDrawerLoaded('recent')" v-model:visible="showRecentDrawer" :channel="currentChannel" />
@@ -554,8 +578,8 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, defineAsyncComponent, reactive } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { NTooltip, NSwitch, NSpin, NModal, NIcon, NText, NInput, NButton, NSpace, NDropdown } from 'naive-ui'
-import { ServerOutline, ExtensionPuzzleOutline, MoonOutline, SunnyOutline, SettingsOutline, HomeOutline, BookmarkOutline, ChatboxOutline, WarningOutline, FolderOpenOutline, StatsChartOutline, EllipsisHorizontal } from '@vicons/ionicons5'
+import { NTooltip, NSwitch, NSpin, NModal, NIcon, NText, NInput, NButton, NSpace, NDropdown, NDrawer, NDrawerContent } from 'naive-ui'
+import { ServerOutline, ExtensionPuzzleOutline, MoonOutline, SunnyOutline, SettingsOutline, HomeOutline, BookmarkOutline, ChatboxOutline, WarningOutline, FolderOpenOutline, StatsChartOutline, EllipsisHorizontal, OptionsOutline } from '@vicons/ionicons5'
 import HeaderButton from './HeaderButton.vue'
 import EnvConflictModal from './EnvConflictModal.vue'
 import { updateNestedUIConfig } from '../api/ui-config'
@@ -575,6 +599,7 @@ import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 // that leaves the panel unmounted in production browsers.
 import { openInNewTab } from '../utils/open-url'
 import RightPanel from './RightPanel.vue'
+import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
 const RecentSessionsDrawer = defineAsyncComponent(() => import('./RecentSessionsDrawer.vue'))
 const FavoritesDrawer = defineAsyncComponent(() => import('./FavoritesDrawer.vue'))
 const ChatHistoryDrawer = defineAsyncComponent(() => import('./ChatHistoryDrawer.vue'))
@@ -638,6 +663,14 @@ const showLogs = ref(true)
 // 是否显示右侧面板（首页不显示）
 const shouldShowRightPanel = computed(() => {
   return currentChannel.value && (showChannels.value || (showLogs.value && supportsNativeLogs.value))
+})
+const { drawerWidth: channelDrawerWidth, windowWidth } = useResponsiveDrawer(480)
+const useChannelDrawer = computed(() => windowWidth.value <= 1024)
+const showChannelDrawer = ref(false)
+const channelDrawerTitle = computed(() => showChannels.value ? '渠道与日志' : '实时日志')
+
+watch([currentChannel, useChannelDrawer, shouldShowRightPanel], () => {
+  showChannelDrawer.value = false
 })
 
 const showRecentDrawer = ref(false)
@@ -1413,8 +1446,10 @@ function handleViewHistoryFromFavorites({ session, channel }) {
 @media (max-width: 1024px) {
   .header { height: 68px; padding: 10px 16px; }
   .main-container { height: calc(100vh - 68px); }
-  .nav-tabs { margin-left: 16px; padding: 5px 6px; }
-  .title-sub { display: none; }
+  .nav-tabs { margin-left: 8px; padding: 5px 6px; min-width: 0; overflow-x: auto; }
+  .nav-tab { flex-shrink: 0; }
+  .header-actions { gap: 2px; flex-shrink: 0; }
+  .title-group { display: none; }
 }
 
 @media (max-width: 768px) {
