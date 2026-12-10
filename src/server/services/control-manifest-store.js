@@ -40,7 +40,7 @@ const FORBIDDEN_MCP_KEYS = new Set([
 
 const SKILL_ENTRY_KEYS = new Set([
   'kind', 'controlKey', 'platform', 'scope', 'projectPath', 'sourceKey', 'source', 'artifact',
-  'targetDirectory', 'cached', 'enabled', 'trust', 'projection', 'managed', 'lastError',
+  'targetDirectory', 'cached', 'enabled', 'projection', 'managed', 'lastError',
   'createdAt', 'updatedAt', 'name', 'description', 'sourceProvider', 'sourceScope',
   'fullDirectory', 'revision', 'repoId', 'repoProvider', 'repoOwner', 'repoName',
   'repoBranch', 'repoDirectory', 'repoHost', 'repoProjectPath', 'repoLocalPath', 'repoUrl',

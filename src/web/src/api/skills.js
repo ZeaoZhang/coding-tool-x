@@ -35,6 +35,21 @@ export async function getSkillLibrary() {
   return response.data;
 }
 
+export async function previewSkillMigration() {
+  const response = await client.get('/skills/library/migration');
+  return response.data;
+}
+
+export async function applySkillMigration(fingerprint, selections) {
+  const response = await client.put('/skills/library/migration', { fingerprint, selections });
+  return response.data;
+}
+
+export async function getSharedSkillDetail(directory) {
+  const response = await client.get(`/skills/library/shared/${encodeURIComponent(directory)}`);
+  return response.data;
+}
+
 /**
  * 切换某个技能到指定 CLI 平台的分发状态。
  * @param {string} controlKey - 技能库行标识
@@ -94,17 +109,6 @@ export async function toggleSkill(controlKey, enabled, platform = 'claude', opti
   const response = await client.put('/skills/toggle', {
     controlKey,
     enabled,
-    platform,
-    scope: options.scope || 'user',
-    ...(options.cwd ? { cwd: options.cwd } : {})
-  });
-  return response.data;
-}
-
-export async function setSkillTrust(controlKey, trust, platform = 'claude', options = {}) {
-  const response = await client.put('/skills/trust', {
-    controlKey,
-    trust,
     platform,
     scope: options.scope || 'user',
     ...(options.cwd ? { cwd: options.cwd } : {})

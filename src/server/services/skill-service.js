@@ -261,7 +261,8 @@ const DEFAULT_REPOS_BY_PLATFORM = {
   codex: [],
   gemini: [],
   opencode: [],
-  omp: []
+  omp: [],
+  dsh: []
 };
 
 const CLAUDE_SKILLS_DIR = NATIVE_PATHS.claude.skills
@@ -275,13 +276,13 @@ const PLATFORM_CONFIG = {
     cacheFile: PATHS.skillCaches.claude
   },
   codex: {
-    installDir: path.join(HOME_DIR, '.codex', 'skills'),
+    installDir: path.join(NATIVE_PATHS.codex.dir, 'skills'),
     storageDir: PATHS.localSkills.codex,
     reposFile: PATHS.skillRepos.codex,
     cacheFile: PATHS.skillCaches.codex
   },
   gemini: {
-    installDir: path.join(HOME_DIR, '.gemini', 'skills'),
+    installDir: path.join(NATIVE_PATHS.gemini.dir, 'skills'),
     storageDir: PATHS.localSkills.gemini,
     reposFile: PATHS.skillRepos.gemini,
     cacheFile: PATHS.skillCaches.gemini
@@ -299,6 +300,11 @@ const PLATFORM_CONFIG = {
     storageDir: PATHS.localSkills.omp,
     reposFile: PATHS.skillRepos.omp,
     cacheFile: PATHS.skillCaches.omp
+  },
+  dsh: {
+    storageDir: PATHS.localSkills.dsh,
+    reposFile: PATHS.skillRepos.dsh,
+    cacheFile: PATHS.skillCaches.dsh
   }
 };
 
@@ -309,6 +315,13 @@ function getSkillUsageService() {
     _skillUsageService = require('./skill-usage-service').getSharedUsageService();
   }
   return _skillUsageService;
+}
+
+function getNativeSkillRoot(platform, registry) {
+  const context = registry?.resolvePathContext?.(platform);
+  if (context?.customized) return context.native?.skills;
+  if (platform === 'omp') return getOmpPaths().skills;
+  return NATIVE_PATHS[platform]?.skills || PLATFORM_CONFIG[platform]?.installDir;
 }
 
 class SkillService {
@@ -421,7 +434,6 @@ class SkillService {
       path: sourcePath,
       fullPath: sourcePath,
       installPath: skill.resourceBase || path.dirname(sourcePath),
-      trust: 'approved',
       managed: false,
       readonly: true,
       protected: false,
@@ -1011,7 +1023,6 @@ class SkillService {
       targetDirectory: skill.directory,
       cached: skill.cached !== false && skill.artifactState !== 'metadata_only',
       enabled: isRemote ? false : skill.installed !== false,
-      trust: isRemote ? 'pending' : 'approved',
       projection: {
         mode: projectionUnsupported ? 'unsupported' : projectionCapability.mode,
         sourceKey: !projectionUnsupported
@@ -1043,7 +1054,6 @@ class SkillService {
         managed: true,
         cached: skill.cached !== false,
         enabled: skill.enabled === true || skill.installed === true,
-        trust: skill.trust || (skill.source === 'remote' ? 'pending' : 'approved'),
         installed: skill.enabled === true || skill.installed === true
       }));
     }
@@ -1098,7 +1108,6 @@ class SkillService {
           artifact: { ...(entry.artifact || {}), ...candidate.artifact },
           cached: candidate.cached,
           enabled: false,
-          trust: 'needs_review',
           projection: { ...(entry.projection || {}), state: 'disabled', updatedAt: Date.now() },
           lastError: candidate.lastError || null,
           updatedAt: Date.now()
@@ -1240,7 +1249,6 @@ class SkillService {
           artifact: { ...(entry.artifact || {}), ...candidate.artifact },
           cached: candidate.cached,
           enabled: false,
-          trust: 'needs_review',
           projection: { ...(entry.projection || {}), state: 'disabled', updatedAt: Date.now() },
           lastError: candidate.lastError || null,
           updatedAt: Date.now()
@@ -1287,7 +1295,7 @@ class SkillService {
   }
 
   _mapControlledSkill(skill, candidate, entry) {
-    const loadable = entry.trust === 'approved' && entry.artifact?.state === 'ready';
+    const loadable = entry.artifact?.state === 'ready';
     const candidateProjection = candidate.projection || {};
     const entryProjection = entry.projection || {};
     const projectionUnsupported = candidateProjection.mode === 'unsupported'
@@ -1304,7 +1312,6 @@ class SkillService {
       managed: true,
       cached: entry.cached,
       enabled: loadable && entry.enabled === true,
-      trust: entry.trust,
       artifact: entry.artifact,
       installed: loadable && entry.enabled === true,
       // The list response must carry the projection capability; otherwise the
@@ -1417,7 +1424,7 @@ class SkillService {
           && !fs.lstatSync(skillFile).isSymbolicLink()
         );
         const artifactState = available ? (entry.artifact?.state || 'ready') : 'missing';
-        const loadable = available && artifactState === 'ready' && entry.trust === 'approved';
+        const loadable = available && artifactState === 'ready';
         const source = entry.source || {};
         const sourceKind = typeof source === 'string' ? source : source.kind || 'unknown';
         const directory = String(entry.targetDirectory || source.fullDirectory || entry.name || entry.controlKey);
@@ -1450,7 +1457,6 @@ class SkillService {
           revision: source.revision || null,
           repoId: source.repoId || null,
           cachedAt: entry.artifact?.fetchedAt || null,
-          trust: entry.trust || 'pending',
           managed: true,
           projection: entry.projection || { mode: 'unsupported', state: 'unsupported' },
           lastError: entry.lastError || (!available ? 'Skill artifact is missing' : null),
@@ -2182,7 +2188,6 @@ class SkillService {
       targetDirectory: directory,
       cached: true,
       enabled: false,
-      trust: 'pending',
       projection: {
         mode: projectionCapability.mode,
         state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
@@ -2202,7 +2207,6 @@ class SkillService {
       artifact: registered.artifact,
       cached: true,
       enabled: false,
-      trust: 'pending',
       managed: true,
       warnings: normalized.warnings
     };
@@ -2239,7 +2243,6 @@ class SkillService {
         targetDirectory: safeDirectory,
         cached: false,
         enabled: false,
-        trust: 'pending',
         projection: {
           mode: projectionCapability.mode,
           state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
@@ -2257,7 +2260,6 @@ class SkillService {
         controlKey: registered.controlKey,
         cached: registered.cached,
         enabled: registered.enabled,
-        trust: registered.trust,
         managed: true
       };
     }
@@ -2296,7 +2298,6 @@ class SkillService {
         controlKey: existing.controlKey,
         cached: existing.cached,
         enabled: existing.enabled,
-        trust: existing.trust,
         managed: true
       };
     }
@@ -2336,7 +2337,6 @@ class SkillService {
       targetDirectory: safeDirectory,
       cached: true,
       enabled: false,
-      trust: 'pending',
       projection: {
         mode: projectionCapability.mode,
         state: projectionCapability.mode === 'native-symlink' ? 'disabled' : 'unsupported',
@@ -2353,7 +2353,6 @@ class SkillService {
       controlKey: registered.controlKey,
       cached: registered.cached,
       enabled: registered.enabled,
-      trust: registered.trust,
       managed: true,
       warnings: normalized.warnings
     };
@@ -2477,7 +2476,6 @@ class SkillService {
       targetDirectory: bundle.directory,
       cached: true,
       enabled: changed ? false : existing.enabled === true,
-      trust: changed ? 'needs_review' : (existing.trust || 'pending'),
       projection: changed
         ? { ...(existing?.projection || {}), mode: existing?.projection?.mode || 'native-symlink', state: 'disabled', updatedAt: Date.now() }
         : (existing?.projection || { mode: 'native-symlink', state: 'disabled', updatedAt: Date.now() }),
@@ -3447,6 +3445,7 @@ class SkillService {
    * 递归扫描本地目录
    */
   scanLocalDir(currentDir, baseDir, skills, options = {}) {
+    const dshNative = this.platform === 'dsh' && options.source === 'native-installed';
     try {
       if (fs.lstatSync(currentDir).isSymbolicLink()) return;
     } catch (error) {
@@ -3460,83 +3459,82 @@ class SkillService {
       return;
     }
 
-    if (fs.existsSync(skillMdPath)) {
-      const directory = currentDir === baseDir
-        ? path.basename(currentDir)
-        : path.relative(baseDir, currentDir);
-
-      const protectedSkill = this.isProtectedSkillDirectory(directory);
-      const skillSource = protectedSkill ? 'system-installed' : (options.source || 'local');
-      const sourceScope = options.sourceScope || 'user';
-      const sourceProvider = options.source === 'native-installed' ? 'native' : 'cc-tool';
-
-      let isInstalled = options.forceInstalled === true;
-      if (!isInstalled) {
-        try {
-          isInstalled = fs.existsSync(path.join(
-            this.resolveInstallPath(directory, 'skill directory', options.installOptions || {}).path,
-            'SKILL.md'
-          ));
-        } catch {
-          isInstalled = false;
-        }
-      }
-
-      try {
-        const metadata = this._readSkillFrontmatter(skillMdPath);
-        const sourceKey = protectedSkill
-          ? `system:${this.platform}:${directory}`
-          : (sourceProvider === 'native'
-            ? `native:${this.platform}:${directory}`
-            : `local:${this.platform}:${directory}`);
-
-        const skill = {
-          key: `local:${sourceScope}:${directory}`,
-          sourceKey,
-          name: metadata.name || directory,
-          description: metadata.description || '',
-          directory,
-          installed: isInstalled,
-          isLocal: skillSource === 'local',
-          source: skillSource,
-          protected: protectedSkill,
-          readonly: false,
-          sourceProvider,
-          sourceScope,
-          sourcePath: skillMdPath,
-          shadowedSources: [],
-          readmeUrl: null,
-          repoOwner: null,
-          repoName: null,
-          repoBranch: null,
-          license: metadata.license
-        };
-        if (protectedSkill) {
-          skill.key = `system:${this.platform}:${directory}`;
-        } else if (options.source === 'native-installed') {
-          skill.key = `native:${this.platform}:${directory}`;
-        }
-        skills.push(skill);
-      } catch (err) {
-        console.warn(`[SkillService] Parse local skill ${directory} error:`, err.message);
-      }
-
+    if (!(dshNative && currentDir === baseDir) && fs.existsSync(skillMdPath)) {
+      const directory = currentDir === baseDir ? path.basename(currentDir) : path.relative(baseDir, currentDir);
+      this._addScannedSkill(skillMdPath, directory, skills, options);
       return;
     }
+    if (dshNative && currentDir !== baseDir) return;
 
     try {
       const entries = fs.readdirSync(currentDir, { withFileTypes: true });
       for (const entry of entries) {
-        if (
-          entry.isDirectory()
-          && !entry.isSymbolicLink()
-          && (options.includeHiddenDirs || !entry.name.startsWith('.'))
-        ) {
-          this.scanLocalDir(path.join(currentDir, entry.name), baseDir, skills, options);
+        if (!options.includeHiddenDirs && entry.name.startsWith('.')) continue;
+        const file = path.join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          this.scanLocalDir(file, baseDir, skills, options);
+        } else if (dshNative && entry.isFile() && entry.name.endsWith('.md')) {
+          this._addScannedSkill(file, entry.name, skills, options, true);
         }
       }
     } catch {
       // 忽略读取错误
+    }
+  }
+
+  _addScannedSkill(skillMdPath, directory, skills, options, flat = false) {
+    const protectedSkill = this.isProtectedSkillDirectory(directory);
+    const skillSource = protectedSkill ? 'system-installed' : (options.source || 'local');
+    const sourceScope = options.sourceScope || 'user';
+    const sourceProvider = options.source === 'native-installed' ? 'native' : 'cc-tool';
+
+    let isInstalled = options.forceInstalled === true;
+    if (!isInstalled) {
+      try {
+        isInstalled = fs.existsSync(path.join(
+          this.resolveInstallPath(directory, 'skill directory', options.installOptions || {}).path,
+          'SKILL.md'
+        ));
+      } catch {
+        isInstalled = false;
+      }
+    }
+
+    try {
+      const content = fs.readFileSync(skillMdPath, 'utf-8');
+      const metadata = this.parseSkillMd(content);
+      if (flat && (typeof metadata.name !== 'string' || !metadata.name.trim()
+        || typeof metadata.description !== 'string' || !metadata.description.trim())) return;
+      const sourceKey = protectedSkill
+        ? `system:${this.platform}:${directory}`
+        : (sourceProvider === 'native'
+          ? `native:${this.platform}:${directory}`
+          : `local:${this.platform}:${directory}`);
+
+      skills.push({
+        key: protectedSkill || sourceProvider === 'native' ? sourceKey : `local:${sourceScope}:${directory}`,
+        sourceKey,
+        name: metadata.name || directory,
+        description: metadata.description || '',
+        directory,
+        installed: isInstalled,
+        isLocal: skillSource === 'local',
+        source: skillSource,
+        protected: protectedSkill,
+        readonly: false,
+        sourceProvider,
+        sourceScope,
+        sourcePath: skillMdPath,
+        ...(flat ? { flat: true } : {}),
+        shadowedSources: [],
+        readmeUrl: null,
+        repoOwner: null,
+        repoName: null,
+        repoBranch: null,
+        license: metadata.license
+      });
+    } catch (err) {
+      console.warn(`[SkillService] Parse local skill ${directory} error:`, err.message);
     }
   }
 
@@ -4124,8 +4122,8 @@ ${content}
     const scope = options.scope || 'user';
 
     const readDetail = (root, metadata = {}, controlEntry = null) => {
-      const skillPath = path.resolve(root);
-      const skillFile = path.join(skillPath, 'SKILL.md');
+      const skillFile = metadata.flat ? metadata.sourcePath : path.join(path.resolve(root), 'SKILL.md');
+      const skillPath = metadata.flat ? skillFile : path.dirname(skillFile);
       if (!fs.existsSync(skillFile) || fs.lstatSync(skillFile).isSymbolicLink()) {
         throw new Error('Skill detail contains an unavailable or symlinked SKILL.md');
       }
@@ -4148,7 +4146,6 @@ ${content}
         installed: enabled,
         enabled,
         cached: metadata.cached !== false,
-        trust: controlEntry?.trust || metadata.trust || (metadata.source === 'remote' ? 'pending' : 'approved'),
         managed: true,
         controlKey: controlEntry?.controlKey || metadata.controlKey || null,
         scope: controlEntry?.scope || scope,
@@ -4384,6 +4381,7 @@ ${content}
 
 module.exports = {
   SkillService,
+  getNativeSkillRoot,
   DEFAULT_REPOS: DEFAULT_REPOS_BY_PLATFORM.claude,
   DEFAULT_REPOS_BY_PLATFORM,
   MAX_SKILL_DETAIL_BYTES

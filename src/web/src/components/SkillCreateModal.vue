@@ -500,7 +500,7 @@ async function submitSimpleMode() {
     if (result.success) {
       message.success(isDshPlatform.value
         ? '技能已创建，DSH 会自动发现并加载'
-        : '技能已缓存，当前为关闭状态，审批后可启用')
+        : '技能已缓存，可以手动启用')
       emit('created')
       handleClose()
     } else {

@@ -311,13 +311,12 @@ local content
       assert.strictEqual(listedSkills[0].repoProvider, 'local', '总列表中的 skill 应保留 local provider');
 
       const skill = listedSkills[0];
-      service.controlService.setSkillTrust({ controlKey: skill.controlKey, scope: 'user', trust: 'approved' });
       const enabled = service.controlService.setSkillEnabled({
         controlKey: skill.controlKey,
         scope: 'user',
         enabled: true
       });
-      assert.strictEqual(enabled.enabled, true, '批准后应能启用本地仓库 skill');
+      assert.strictEqual(enabled.enabled, true, '缓存完整的本地仓库 skill 应可直接启用');
       assert.strictEqual(fs.existsSync(path.join(service.installDir, 'example-skill', 'SKILL.md')), true, '启用后应写入 SKILL.md');
       assert.strictEqual(fs.readFileSync(path.join(service.installDir, 'example-skill', 'notes.txt'), 'utf-8'), 'extra file', '启用后应复制附带文件');
       assert.strictEqual(service.isInstalled('example-skill'), true, '启用后应标记为已加载');
@@ -623,10 +622,8 @@ local uploaded content
       const skill = listed.find(item => item.directory === 'explicit-skill');
       assert(skill, '显式刷新后应扫描到 OMP Skill');
       assert.strictEqual(skill.cached, true, '显式刷新后 Skill 应有完整缓存');
-      assert.strictEqual(skill.trust, 'needs_review', '新 Skill 应需要复审');
       assert.strictEqual(skill.enabled, false, '新 Skill 默认关闭');
 
-      service.controlService.setSkillTrust({ controlKey: skill.controlKey, scope: 'user', trust: 'approved' });
       const enabled = service.controlService.setSkillEnabled({ controlKey: skill.controlKey, scope: 'user', enabled: true });
       assert.strictEqual(enabled.enabled, true, JSON.stringify(enabled));
       assert.strictEqual(fs.existsSync(path.join(service.installDir, 'explicit-skill', 'scripts', 'helper.sh')), true);

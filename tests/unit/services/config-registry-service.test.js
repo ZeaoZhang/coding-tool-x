@@ -253,8 +253,7 @@ test('reconciles an existing native twin into the migrated local control entry',
   service.migrateSkillControls();
 
   expect(controlService.getSkill(localKey, { scope: 'user' })).toEqual(expect.objectContaining({
-    enabled: true,
-    trust: 'approved'
+    enabled: true
   }));
   expect(controlService.getSkill(nativeKey, { scope: 'user' })).toBeNull();
 });
@@ -310,7 +309,7 @@ test('creates the migrated local entry without leaving a native twin', () => {
   expect(controlService.getSkill(
     'skill:claude:user:user:local:claude:fresh-import',
     { scope: 'user' }
-  )).toEqual(expect.objectContaining({ enabled: true, trust: 'approved' }));
+  )).toEqual(expect.objectContaining({ enabled: true }));
   expect(controlService.getSkill(nativeKey, { scope: 'user' })).toBeNull();
 });
 

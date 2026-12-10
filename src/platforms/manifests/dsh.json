@@ -29,6 +29,10 @@
     "portLabel": "代理端口"
   },
   "pathResolverId": "dsh",
+  "skillActivation": {
+    "user": { "mode": "native-symlink", "format": "dsh-skill-v1" },
+    "project": { "mode": "unsupported", "format": null }
+  },
   "resourceTypes": {
     "skills": true,
     "commands": false,

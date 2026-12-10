@@ -773,21 +773,12 @@ async function applyTemplateToProject(targetDir, templateId, options = {}) {
         continue;
       }
 
-      // Registration alone writes nothing into the project: approve, enable,
-      // and let the projection service copy the files. Count what landed.
+      // Registration alone writes nothing into the project. Enable projection
+      // explicitly and count the files that landed.
       const control = skillService.controlService;
       if (!control || typeof control.setSkillEnabled !== 'function') {
         pushSkipped(results.skipped, 'skill', skillName, 'Skill 投影不可用，已跳过');
         continue;
-      }
-      if (typeof control.setSkillTrust === 'function') {
-        control.setSkillTrust({
-          platform: skillPlatform,
-          controlKey: registration.controlKey,
-          scope: 'project',
-          projectPath: targetDir,
-          trust: 'approved'
-        });
       }
       const enabled = control.setSkillEnabled({
         platform: skillPlatform,

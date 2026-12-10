@@ -101,25 +101,17 @@ describe('EffectiveControlService', () => {
     expect(service.getSkill(entry.controlKey, { scope: 'user' }).enabled).toBe(false);
   });
 
-  test('requires approval before enabling pending or blocked Skills', () => {
-    const pending = makeSkillEntry('user', 'pending', { enabled: false, trust: 'pending' });
-    const blocked = makeSkillEntry('user', 'blocked', { enabled: false, trust: 'blocked' });
-    service.registerSkill(pending);
-    service.registerSkill(blocked);
-
-    expect(service.setSkillEnabled({ controlKey: pending.controlKey, scope: 'user', enabled: true })).toEqual(
-      expect.objectContaining({ status: 'needs_approval', enabled: false })
-    );
-    expect(service.setSkillEnabled({ controlKey: blocked.controlKey, scope: 'user', enabled: true })).toEqual(
-      expect.objectContaining({ status: 'blocked', enabled: false })
+  test('enables a ready Skill without approval and keeps it off until requested', () => {
+    const entry = makeSkillEntry('user', 'cached', { enabled: false });
+    service.registerSkill(entry);
+    expect(service.getSkill(entry.controlKey, { scope: 'user' }).enabled).toBe(false);
+    expect(service.setSkillEnabled({ controlKey: entry.controlKey, scope: 'user', enabled: true })).toEqual(
+      expect.objectContaining({ enabled: true })
     );
   });
 
-  test('supports needs_review as the refresh trust state and rejects project path mismatches', () => {
-    const entry = makeSkillEntry('project', 'reviewed', {
-      enabled: false,
-      trust: 'needs_review'
-    });
+  test('rejects a Skill whose saved project path does not match', () => {
+    const entry = makeSkillEntry('project', 'cached', { enabled: false });
     service.registerSkill(entry);
     const manifest = service.store.read({ scope: 'project', projectPath });
     manifest.skills[entry.controlKey].projectPath = tempDir;

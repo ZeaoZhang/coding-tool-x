@@ -5,14 +5,13 @@ const path = require('path');
 const { DEFAULT_CONTROL_MANIFEST } = require('./control-manifest-store');
 
 const VALID_SCOPES = new Set(['user', 'project']);
-const VALID_TRUST = new Set(['pending', 'approved', 'blocked', 'needs_review']);
 const VALID_MCP_TRUST = new Set(['pending', 'approved', 'blocked']);
 const VALID_MCP_RISK_TIERS = new Set(['read_only', 'local_exec', 'external_write']);
 const VALID_ARTIFACT_STATES = new Set(['ready', 'metadata_only', 'stale', 'missing', 'pending', 'orphaned', 'failed', 'unsupported']);
 const VALID_MCP_TRANSPORTS = new Set(['stdio', 'streamable_http', 'sse']);
 const SKILL_CONTROL_KEYS = new Set([
   'kind', 'controlKey', 'platform', 'scope', 'projectPath', 'sourceKey', 'source', 'artifact',
-  'targetDirectory', 'cached', 'enabled', 'trust', 'projection', 'managed', 'lastError',
+  'targetDirectory', 'cached', 'enabled', 'projection', 'managed', 'lastError',
   'createdAt', 'updatedAt', 'name', 'description', 'sourceProvider', 'sourceScope',
   'fullDirectory', 'revision', 'repoId', 'repoProvider', 'repoOwner', 'repoName',
   'repoBranch', 'repoDirectory', 'repoHost', 'repoProjectPath', 'repoLocalPath', 'repoUrl',
@@ -192,7 +191,6 @@ class EffectiveControlService {
       managed: true,
       cached: safeEntry.cached !== false,
       enabled: safeEntry.enabled === true,
-      trust: VALID_TRUST.has(safeEntry.trust) ? safeEntry.trust : 'pending',
       artifact,
       projection: isPlainObject(safeEntry.projection)
         ? safeEntry.projection
@@ -202,10 +200,6 @@ class EffectiveControlService {
       lastError: safeEntry.lastError || null
     });
 
-    if (normalized.trust !== 'approved') normalized.enabled = false;
-    if (normalized.trust === 'blocked') {
-      normalized.projection = { ...normalized.projection, state: 'blocked', updatedAt: now };
-    }
     return normalized;
   }
 
@@ -329,26 +323,6 @@ class EffectiveControlService {
     return Object.values(manifest.skills || {}).filter(Boolean).map(clone);
   }
 
-  _updateSkill(controlKey, scopeOptions, updater) {
-    const manifest = this._readScope(scopeOptions);
-    const skills = ensureMap(manifest, 'skills');
-    const current = skills[controlKey];
-    if (!current) throw new Error('Skill control entry not found');
-    if (current.scope !== scopeOptions.scope) {
-      throw new Error('Skill control entry scope does not match the request');
-    }
-    if (scopeOptions.scope === 'project' && current.projectPath !== scopeOptions.projectPath) {
-      throw new Error('Skill control entry projectPath does not match the request');
-    }
-    if (scopeOptions.scope === 'user' && current.projectPath !== null) {
-      throw new Error('User Skill control entry cannot include projectPath');
-    }
-    const next = updater(clone(current));
-    skills[controlKey] = next;
-    this._writeScope(scopeOptions, manifest);
-    return clone(next);
-  }
-
   setSkillEnabled({ platform = null, controlKey, scope = 'user', projectPath = null, enabled } = {}) {
     const scopeOptions = normalizeScope(scope, projectPath);
     const requested = enabled === true;
@@ -367,18 +341,9 @@ class EffectiveControlService {
     if (scopeOptions.scope === 'user' && current.projectPath !== null) {
       throw new Error('User Skill control entry cannot include projectPath');
     }
-    if (requested && current.trust === 'blocked') {
-      return { ...clone(current), status: 'blocked' };
-    }
-    if (requested && current.trust !== 'approved') {
-      return { ...clone(current), status: 'needs_approval' };
-    }
-    if (requested) {
-      const sourceKey = current.projection?.distributionSourceControlKey || current.source?.distributedFrom;
-      if (sourceKey && manifest.skills[sourceKey]?.trust !== 'approved') {
-        const status = manifest.skills[sourceKey]?.trust === 'blocked' ? 'blocked' : 'needs_approval';
-        return { ...clone(current), status };
-      }
+    const sourceKey = current.projection?.distributionSourceControlKey || current.source?.distributedFrom;
+    if (requested && sourceKey && !manifest.skills[sourceKey]) {
+      return { ...clone(current), status: 'missing_source' };
     }
     const conflictPool = scopeOptions.scope === 'project'
       ? this.getEffectiveSnapshot({
@@ -392,7 +357,6 @@ class EffectiveControlService {
         entry?.controlKey !== controlKey
         && entry?.managed === true
         && entry.enabled === true
-        && entry.trust === 'approved'
         && entry.artifact?.state === 'ready'
         && this._skillTargetKey(entry) === this._skillTargetKey(current)
       ))
@@ -455,40 +419,6 @@ class EffectiveControlService {
     this._writeScope(scopeOptions, manifest);
     return clone(next);
   }
-  setSkillTrust({ platform = null, controlKey, scope = 'user', projectPath = null, trust } = {}) {
-    if (!VALID_TRUST.has(trust)) throw new Error('Invalid Skill trust state');
-    const scopeOptions = normalizeScope(scope, projectPath);
-    return this._updateSkill(controlKey, scopeOptions, current => {
-      if (platform && current.platform !== platform) {
-        throw new Error('Skill control entry platform does not match the request');
-      }
-      const next = { ...current, trust };
-      if (trust !== 'approved') {
-        next.enabled = false;
-        next.projection = {
-          ...(current.projection || {}),
-          state: trust === 'blocked' ? 'blocked' : 'disabled',
-          updatedAt: this.clock()
-        };
-        try {
-          const projectionResult = this.projection?.disable?.(next);
-          if (projectionResult && typeof projectionResult.then !== 'function') {
-            next.projection = { ...next.projection, ...projectionResult };
-            if (projectionResult.status === 'conflict' || projectionResult.state === 'conflict') {
-              next.lastError = projectionResult.conflictWith
-                ? `Skill projection conflict: ${projectionResult.conflictWith}`
-                : next.lastError;
-            }
-          }
-        } catch (error) {
-          next.projection = { ...next.projection, state: 'error', status: 'error', updatedAt: this.clock() };
-          next.lastError = error.message;
-        }
-      }
-      return next;
-    });
-  }
-
   registerMcp(entry) {
     const normalized = this._normalizeMcp(entry);
     const scopeOptions = { scope: normalized.scope, projectPath: normalized.projectPath };
@@ -636,7 +566,7 @@ class EffectiveControlService {
     const results = [];
     const owners = new Map();
     for (const entry of snapshot.skills.active) {
-      if (!entry.managed || !entry.enabled || entry.trust !== 'approved' || entry.artifact?.state !== 'ready') continue;
+      if (!entry.managed || !entry.enabled || entry.artifact?.state !== 'ready') continue;
       const targetKey = this._skillTargetKey(entry);
       if (owners.has(targetKey)) {
         results.push({
@@ -672,7 +602,6 @@ class EffectiveControlService {
 module.exports = {
   EffectiveControlService,
   VALID_SCOPES,
-  VALID_TRUST,
   deriveMcpPolicy,
   DEFAULT_CONTROL_MANIFEST
 };

@@ -3,12 +3,14 @@
  */
 
 const express = require('express');
-const { SkillService } = require('../services/skill-service');
+const { SkillService, getNativeSkillRoot } = require('../services/skill-service');
 const { ControlManifestStore } = require('../services/control-manifest-store');
 const { EffectiveControlService } = require('../services/effective-control-service');
 const { SkillProjectionService } = require('../services/skill-projection-service');
 const { SkillRefreshTaskService } = require('../services/skill-refresh-task-service');
 const { SkillLibraryService } = require('../services/skill-library-service');
+const { SharedSkillLibrary } = require('../services/shared-skill-library');
+const path = require('node:path');
 const { PATHS } = require('../../config/paths');
 const { maskToken } = require('../services/oauth-utils');
 const { sendApiError } = require('./validation-errors');
@@ -27,6 +29,28 @@ let routerOptions = {};
 let defaultControlService;
 let defaultRefreshTasks;
 let defaultLibraryService;
+const sharedLibrary = new SharedSkillLibrary({
+  root: path.join(PATHS.storage, 'shared-skills'),
+  platforms: () => {
+    const { registry } = getPlatformContext();
+    return registry.list({ enabledOnly: true }).flatMap(platform => {
+      if (platform.skillActivation?.user?.mode !== 'native-symlink') return [];
+      const root = getNativeSkillRoot(platform.key, registry);
+      return root ? [{ key: platform.key, label: platform.label || platform.key, root, flatSkills: platform.key === 'dsh' }] : [];
+    });
+  }
+});
+
+function getSharedLibrary() {
+  return routerOptions.sharedLibrary || sharedLibrary;
+}
+
+function sendSharedError(res, error) {
+  if (error.statusCode) {
+    return res.status(error.statusCode).json({ success: false, status: error.status, message: error.message });
+  }
+  return sendApiError(res, error);
+}
 
 function resolvePlatform(rawPlatform) {
   return resolveManagedPlatform(rawPlatform);
@@ -196,7 +220,24 @@ router.get('/', async (req, res) => {
         skills: await service.listSkills(false, options),
         refresh: { state: 'never_fetched', taskId: null, fetchedAt: null, error: null }
       };
-    const skills = Array.isArray(snapshot.skills) ? snapshot.skills : [];
+    let skills = Array.isArray(snapshot.skills) ? snapshot.skills : [];
+    if (options.scope === 'user') {
+      const shared = getSharedLibrary().list(platform);
+      if (shared.enabled) {
+        skills = [
+          ...shared.skills.map(skill => ({
+            ...skill,
+            key: skill.controlKey,
+            cached: true,
+            source: 'shared',
+            sourceScope: 'user',
+            enabled: skill.targets[platform]?.enabled === true,
+            projection: { state: skill.targets[platform]?.status }
+          })),
+          ...skills.filter(skill => !shared.migrated.has(`${platform}\0${skill.directory}`))
+        ];
+      }
+    }
     const refreshService = getRefreshTasks();
     const refreshOptions = {
       platform,
@@ -217,6 +258,7 @@ router.get('/', async (req, res) => {
       success: true,
       platform,
       ...snapshot,
+      skills,
       total: skills.length,
       usagePolicy: safeUsagePolicy(),
       ...(warning ? { warnings: [warning] } : {})
@@ -242,14 +284,45 @@ router.get('/library', (req, res) => {
     }
     const library = getLibraryService();
     const snapshot = library.listLibrary();
+    const shared = getSharedLibrary().list();
     return res.json({
       success: true,
       platforms: snapshot.platforms,
-      skills: snapshot.skills
+      management: { enabled: shared.enabled },
+      skills: [
+        ...shared.skills,
+        ...snapshot.skills.filter(skill => !shared.migrated.has(`${skill.platform}\0${skill.directory}`))
+      ]
     });
   } catch (err) {
     console.error('[Skills API] Skill library error:', err);
     return sendApiError(res, err);
+  }
+});
+
+router.get('/library/migration', (_req, res) => {
+  try {
+    return res.json({ success: true, ...getSharedLibrary().preview() });
+  } catch (error) {
+    return sendSharedError(res, error);
+  }
+});
+
+router.put('/library/migration', (req, res) => {
+  try {
+    const result = getSharedLibrary().apply(req.body || {});
+    for (const service of skillServices.values()) service.clearCache();
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendSharedError(res, error);
+  }
+});
+
+router.get('/library/shared/:directory', (req, res) => {
+  try {
+    return res.json({ success: true, ...getSharedLibrary().detail(req.params.directory) });
+  } catch (error) {
+    return sendSharedError(res, error);
   }
 });
 
@@ -261,6 +334,8 @@ router.get('/library', (req, res) => {
 router.put('/distribution', (req, res) => {
   try {
     const body = req.body || {};
+    const shared = getSharedLibrary().setDistribution(body.controlKey, body.platform, body.enabled);
+    if (shared) return res.json(shared);
     const library = getLibraryService();
     const result = library.setDistribution({
       controlKey: body.controlKey,
@@ -280,6 +355,7 @@ router.put('/distribution', (req, res) => {
       ...(result.message ? { message: result.message } : {})
     });
   } catch (err) {
+    if (err.statusCode) return sendSharedError(res, err);
     console.error('[Skills API] Skill distribution error:', err);
     return res.status(500).json({
       success: false,
@@ -339,6 +415,10 @@ router.put('/toggle', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Missing controlKey' });
     }
     const options = await getScopeOptions(req.body);
+    if (options.scope !== 'project') {
+      const shared = getSharedLibrary().setDistribution(req.body.controlKey, platform, req.body.enabled);
+      if (shared) return res.json({ ...shared, platform, enabled: shared.status === 'enabled' });
+    }
     const controlService = getControlService();
     if (!controlService) throw new Error('Effective control service is unavailable');
     const result = controlService.setSkillEnabled({
@@ -350,46 +430,7 @@ router.put('/toggle', async (req, res) => {
     return res.json({ success: true, platform, ...result });
   } catch (err) {
     console.error('[Skills API] Toggle skill error:', err);
-    return sendApiError(res, err);
-  }
-});
-
-router.put('/trust', async (req, res) => {
-  try {
-    const { platform } = getSkillService(req);
-    if (!req.body?.controlKey) {
-      return res.status(400).json({ success: false, message: 'Missing controlKey' });
-    }
-    const options = await getScopeOptions(req.body);
-    const controlService = getControlService();
-    if (!controlService) throw new Error('Effective control service is unavailable');
-    const scope = options.scope || 'user';
-    if (
-      scope === 'user'
-      && typeof controlService.getSkill === 'function'
-      && typeof controlService.getEffectiveSnapshot === 'function'
-    ) {
-      const result = getLibraryService().setTrust({
-        controlKey: req.body.controlKey,
-        trust: req.body.trust,
-        platform
-      });
-      const { httpStatus, ...payload } = result;
-      if (httpStatus) {
-        return res.status(httpStatus).json(payload);
-      }
-      return res.json({ platform, ...payload });
-    }
-    const result = controlService.setSkillTrust({
-      platform,
-      controlKey: req.body.controlKey,
-      trust: req.body.trust,
-      ...toControlScopeOptions(options)
-    });
-    return res.json({ success: true, platform, ...result });
-  } catch (err) {
-    console.error('[Skills API] Set Skill trust error:', err);
-    return sendApiError(res, err);
+    return sendSharedError(res, err);
   }
 });
 

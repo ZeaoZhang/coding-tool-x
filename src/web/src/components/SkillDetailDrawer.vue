@@ -71,7 +71,7 @@
                 <h3 class="asset-detail-section-title">操作</h3>
                 <div class="asset-detail-actions">
                   <n-button
-                    v-if="detail.controlKey && detail.trust === 'approved' && detail.cached && !detail.protected && (!isProjectionUnsupported(detail) || detail.enabled) && !(scope === 'project' && detail.sourceScope !== 'project')"
+                    v-if="!detail.shared && detail.controlKey && detail.cached && !detail.protected && (!isProjectionUnsupported(detail) || detail.enabled) && !(scope === 'project' && detail.sourceScope !== 'project')"
                     type="primary"
                     size="small"
                     :loading="toggling"
@@ -79,24 +79,11 @@
                   >
                     {{ detail.enabled ? '关闭此技能' : '启用此技能' }}
                   </n-button>
-                  <n-button
-                    v-else-if="detail.controlKey && ['pending', 'needs_review'].includes(detail.trust) && !(scope === 'project' && detail.sourceScope !== 'project')"
-                    tertiary
-                    type="warning"
-                    size="small"
-                    :loading="toggling"
-                    @click="handleApprove"
-                  >
-                    审批
-                  </n-button>
                   <n-button v-else-if="detail.protected" tertiary size="small" disabled>
                     受保护
                   </n-button>
                   <n-button v-else-if="isProjectionUnsupported(detail)" tertiary size="small" disabled>
                     不支持投影
-                  </n-button>
-                  <n-button v-else-if="['pending', 'needs_review'].includes(detail.trust)" tertiary size="small" disabled>
-                    {{ detail.trust === 'needs_review' ? '需复审' : '待审批' }}
                   </n-button>
                   <n-button
                     text
@@ -138,7 +125,7 @@ import {
   GitBranchOutline
 } from '@vicons/ionicons5'
 import { marked } from 'marked'
-import { getSkillDetail, toggleSkill, setSkillTrust } from '../api/skills'
+import { getSharedSkillDetail, getSkillDetail, toggleSkill } from '../api/skills'
 import { setProjectSkillEnabled } from '../api/project-config'
 import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
 import { copyTextToClipboard } from '../utils/clipboard'
@@ -312,13 +299,15 @@ async function loadDetail() {
   error.value = ''
 
   try {
-    const result = await getSkillDetail(
-      props.skill.directory,
-      props.platform,
-      buildSkillRepoContext(props.skill),
-      props.skill.fullDirectory || null,
-      scopeOptions.value
-    )
+    const result = props.skill.shared
+      ? await getSharedSkillDetail(props.skill.directory)
+      : await getSkillDetail(
+        props.skill.directory,
+        props.platform,
+        buildSkillRepoContext(props.skill),
+        props.skill.fullDirectory || null,
+        scopeOptions.value
+      )
     if (requestId !== loadRequestId.value) return
 
     if (result.success) {
@@ -354,7 +343,7 @@ async function handleToggle() {
     || detail.value.protected
     || detail.value.readonly
     || detail.value.managed === false
-    || detail.value.trust !== 'approved'
+    || detail.value.shared
     || (isProjectionUnsupported(detail.value) && !detail.value.enabled)
     || !detail.value.cached
     || (props.scope === 'project' && detail.value.sourceScope !== 'project')
@@ -369,10 +358,6 @@ async function handleToggle() {
         props.platform,
         scopeOptions.value
       )
-    if (result.status === 'needs_approval') {
-      message.warning('该技能需要先审批')
-      return
-    }
     if (result.status === 'unsupported') {
       message.error('当前平台不支持安全投影')
       return
@@ -391,26 +376,6 @@ async function handleToggle() {
     emit('updated')
   } catch (err) {
     message.error('切换失败: ' + (err.response?.data?.message || err.message))
-  } finally {
-    toggling.value = false
-  }
-}
-
-async function handleApprove() {
-  if (!detail.value?.controlKey || !['pending', 'needs_review'].includes(detail.value.trust)) return
-  toggling.value = true
-  try {
-    const result = await setSkillTrust(
-      detail.value.controlKey,
-      'approved',
-      props.platform,
-      scopeOptions.value
-    )
-    detail.value.trust = result.trust
-    message.success('技能已批准，当前仍保持关闭')
-    emit('updated')
-  } catch (err) {
-    message.error('审批失败: ' + (err.response?.data?.message || err.message))
   } finally {
     toggling.value = false
   }

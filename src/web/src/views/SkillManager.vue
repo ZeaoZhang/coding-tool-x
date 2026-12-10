@@ -1,6 +1,6 @@
 <template>
   <div class="skill-manager">
-    <n-card title="Skills 技能管理" :bordered="false">
+    <n-card :bordered="false" :content-style="{ padding: '0' }">
       <SkillLibraryPanel :in-drawer="false" :hide-back="true" :platform="platform" />
     </n-card>
   </div>

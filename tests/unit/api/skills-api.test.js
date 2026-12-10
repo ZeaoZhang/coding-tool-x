@@ -836,29 +836,4 @@ describe('new Skill control surface', () => {
     }));
     expect(res.body.artifact.state).toBe('ready');
   });
-
-  test('PUT trust updates approval without enabling the Skill', async () => {
-    const setSkillTrust = vi.fn(() => ({ trust: 'approved', enabled: false }));
-    const app = buildInjectedApp({
-      controlService: { setSkillEnabled: vi.fn(), setSkillTrust },
-      refreshTasks: { enqueue: vi.fn(), get: vi.fn() }
-    });
-
-    const res = await request(app).put('/trust', {
-      platform: 'claude',
-      scope: 'user',
-      controlKey: 'skill:claude:user:user:local',
-      trust: 'approved'
-    });
-
-    expect(res.status).toBe(200);
-    expect(setSkillTrust).toHaveBeenCalledWith(expect.objectContaining({
-      platform: 'claude',
-      scope: 'user',
-      projectPath: null,
-      controlKey: 'skill:claude:user:user:local',
-      trust: 'approved'
-    }));
-    expect(res.body.enabled).toBe(false);
-  });
 });

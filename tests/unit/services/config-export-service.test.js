@@ -1148,7 +1148,7 @@ describe('config-export-service managed Skill backups', () => {
     const demo = claudeSkills.find(skill => skill.directory === 'demo');
     expect(demo).toMatchObject({
       managed: true,
-      trust: 'approved',
+      enabled: true,
       artifact: {
         sourceKey: 'test:claude:demo',
         format: 'claude-skill-v1',
@@ -1192,7 +1192,7 @@ describe('config-export-service managed Skill backups', () => {
     const entries = Object.values(manifest.skills || {});
     const source = entries.find(entry => entry.sourceKey === 'test:claude:demo');
     expect(source).toBeTruthy();
-    expect(source.trust).toBe('approved');
+    expect(source.enabled).toBe(true);
     expect(source.projection.managedLink.artifactRoot).toBe(centralRoot);
     const distribution = entries.find(entry => (
       entry.projection?.distributionSourceControlKey === source.controlKey
@@ -1202,7 +1202,7 @@ describe('config-export-service managed Skill backups', () => {
     expect(distribution.artifact.root).toBe(centralRoot);
   });
 
-  test('restores a tampered managed Skill artifact without auto-approving or linking it', async () => {
+  test('caches a tampered managed Skill backup without restoring its active link', async () => {
     const modules = loadRealModules();
     const content = Buffer.from('---\nname: "Tampered"\n---\nChanged');
     const backupFiles = [{
@@ -1246,7 +1246,6 @@ describe('config-export-service managed Skill backups', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(testDir, 'config', 'effective-control.json'), 'utf8'));
     const source = Object.values(manifest.skills || {}).find(entry => entry.sourceKey === 'test:claude:tampered');
     expect(source).toBeTruthy();
-    expect(source.trust).toBe('needs_review');
     expect(source.enabled).toBe(false);
   });
 
@@ -1367,7 +1366,6 @@ describe('config-export-service managed Skill backups', () => {
       entry.sourceKey === 'test:claude:demo'
       && !entry.projection?.distributionSourceControlKey
     ));
-    expect(source.trust).toBe('approved');
     expect(source.artifact.root).not.toBe(claudeRoot);
     const distribution = entries.find(entry => (
       entry.platform === 'codex'

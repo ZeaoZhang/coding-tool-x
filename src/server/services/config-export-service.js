@@ -101,7 +101,6 @@ function getPlatformPluginPaths(platform, registry = getExportRegistry()) {
 
 const CONFIG_VERSION = '1.4.0';
 const SKILL_BACKUP_VERSION = 2;
-const SKILL_BACKUP_TRUST_STATES = new Set(['pending', 'approved', 'blocked', 'needs_review']);
 const SKILL_FILE_ENCODING = 'base64';
 const SKILL_IGNORE_DIRS = new Set(['.git']);
 const SKILL_IGNORE_FILES = new Set(['.DS_Store']);
@@ -1432,7 +1431,7 @@ function collectManagedSkillBackupLinks(entry, context) {
     let artifactKey = 'current';
     if (!sourceArtifactRoot || owned.artifactRoot !== path.resolve(sourceArtifactRoot)) {
       // A stale target can still be a physically owned link to an earlier
-      // approved version. Persist that version once and pin the link to it.
+      // active version. Persist that version once and pin the link to it.
       const versionFiles = collectSkillFilesNoFollow(owned.artifactRoot);
       if (versionFiles.length === 0) return;
       const contentHash = hashSkillBackupFiles(versionFiles);
@@ -1451,7 +1450,6 @@ function collectManagedSkillBackupLinks(entry, context) {
     links.push({
       platform: candidate.platform,
       directory: targetDirectory,
-      trust: SKILL_BACKUP_TRUST_STATES.has(candidate.trust) ? candidate.trust : 'pending',
       enabled: true,
       source: Boolean(source),
       artifactKey
@@ -1524,7 +1522,6 @@ function buildManagedSkillBackupItem(entry, platform, context) {
     scope: 'user',
     managed: true,
     backupVersion: SKILL_BACKUP_VERSION,
-    trust: SKILL_BACKUP_TRUST_STATES.has(entry.trust) ? entry.trust : 'pending',
     enabled: entry.enabled === true,
     nativeDirectory,
     source: {
@@ -2473,20 +2470,15 @@ function writeSkillBackupFiles(baseDir, directory, files, { overwrite = true, pr
   return 'success';
 }
 
-function restoredSkillTrust(item) {
+function hasVerifiedSkillBackup(item) {
   const expectedHash = item?.artifact?.contentHash;
   const actualHash = hashSkillBackupFiles(item?.files);
-  const verified = typeof expectedHash === 'string'
+  return typeof expectedHash === 'string'
     && expectedHash.length > 0
     && expectedHash === actualHash;
-  const requested = SKILL_BACKUP_TRUST_STATES.has(item?.trust) ? item.trust : 'pending';
-  if (requested === 'approved' && !verified) {
-    return { trust: 'needs_review', verified: false };
-  }
-  return { trust: requested, verified };
 }
 
-function restoreNativeSkillControlEntry({ platform, directory, targetDir, item, trust }) {
+function restoreNativeSkillControlEntry({ platform, directory, targetDir, item }) {
   const service = new SkillService(platform);
   const controlService = service.controlService;
   if (!controlService || typeof controlService.registerSkill !== 'function') return;
@@ -2509,13 +2501,12 @@ function restoreNativeSkillControlEntry({ platform, directory, targetDir, item, 
     },
     targetDirectory: directory,
     cached: true,
-    enabled: trust === 'approved',
-    trust,
+    enabled: true,
     projection: {
       mode: 'native-symlink',
       sourceKey: null,
       path: null,
-      state: trust === 'approved' ? 'enabled' : 'disabled',
+      state: 'enabled',
       updatedAt: null
     },
     managed: true,
@@ -2721,7 +2712,6 @@ function restoreManagedSkillDistributionLink(link, sourceEntry, overwrite) {
     targetDirectory: directory,
     cached: true,
     enabled: false,
-    trust: 'approved',
     projection: {
       mode: capability.mode,
       sourceKey: sourceEntry.sourceKey,
@@ -2890,7 +2880,7 @@ function importManagedSkillBackupItem(item, platform, skillService, overwrite, r
     return;
   }
 
-  const { trust } = restoredSkillTrust(item);
+  const verified = hasVerifiedSkillBackup(item);
   const baseDir = skillService.installDir;
   const controlService = skillService.controlService;
   const artifactStore = skillService.artifactStore;
@@ -2914,8 +2904,8 @@ function importManagedSkillBackupItem(item, platform, skillService, overwrite, r
       try {
         const targetDir = resolveSafePath(baseDir, directory);
         if (targetDir) {
-          const nativeEntry = restoreNativeSkillControlEntry({ platform, directory, targetDir, item, trust });
-          if (trust === 'approved') {
+          const nativeEntry = restoreNativeSkillControlEntry({ platform, directory, targetDir, item });
+          if (verified) {
             const outcomes = restoreNativeManagedSkillLinks(item, platform, nativeEntry, skillService, overwrite);
             results.skills.failed += outcomes.failed;
             results.skills.skipped += outcomes.skipped;
@@ -3004,7 +2994,6 @@ function importManagedSkillBackupItem(item, platform, skillService, overwrite, r
     targetDirectory: directory,
     cached: true,
     enabled: false,
-    trust,
     projection: {
       mode: capability.mode,
       sourceKey,
@@ -3031,7 +3020,7 @@ function importManagedSkillBackupItem(item, platform, skillService, overwrite, r
 
   let failedLinks = 0;
   let skippedLinks = 0;
-  if (trust === 'approved') {
+  if (verified) {
     const links = Array.isArray(item.links) ? item.links : [];
     const ownLink = links.find(link => (
       link && (

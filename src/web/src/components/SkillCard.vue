@@ -11,10 +11,6 @@
             <n-tag v-if="skill.enabled" type="success" size="tiny" :bordered="false">已启用</n-tag>
             <n-tag v-else type="default" size="tiny" :bordered="false">已关闭</n-tag>
             <n-tag v-if="skill.cached" type="info" size="tiny" :bordered="false">已缓存</n-tag>
-            <n-tag v-if="skill.trust === 'approved'" type="success" size="tiny" :bordered="false">已批准</n-tag>
-            <n-tag v-if="skill.trust === 'blocked'" type="error" size="tiny" :bordered="false">已阻止</n-tag>
-            <n-tag v-if="skill.trust === 'pending'" type="warning" size="tiny" :bordered="false">待审批</n-tag>
-            <n-tag v-if="skill.trust === 'needs_review'" type="warning" size="tiny" :bordered="false">需复审</n-tag>
             <n-tag v-if="skill.protected" type="default" size="tiny" :bordered="false">受保护</n-tag>
             <n-tag v-if="isProjectionUnsupported(skill)" type="warning" size="tiny" :bordered="false">不支持投影</n-tag>
             <n-tag v-if="showUsageTag && skill.usage.state === 'stale'" type="default" size="tiny" :bordered="false">近 {{ staleDays }} 天未使用</n-tag>
@@ -45,18 +41,11 @@
     </div>
     </div>
     <div class="asset-card-actions" @click.stop>
-      <n-button
-        v-if="['pending', 'needs_review'].includes(skill.trust) && !(panelScope === 'project' && skill.sourceScope !== 'project')"
-        size="small"
-        tertiary
-        type="warning"
-        @click="$emit('approve', skill)"
-      >审批</n-button>
       <n-switch
         v-if="canToggle"
         :value="skill.enabled"
         :loading="toggling"
-        :disabled="skill.protected || skill.readonly || skill.managed === false || !skill.cached || skill.trust !== 'approved' || (isProjectionUnsupported(skill) && !skill.enabled) || (panelScope === 'project' && skill.sourceScope !== 'project')"
+        :disabled="skill.protected || skill.readonly || skill.managed === false || !skill.cached || (isProjectionUnsupported(skill) && !skill.enabled) || (panelScope === 'project' && skill.sourceScope !== 'project')"
         :aria-label="`${skill.name} 开关`"
         @update:value="$emit('toggle', skill, $event)"
       />
@@ -65,7 +54,7 @@
 </template>
 
 <script setup>
-import { NTag, NButton, NSwitch } from 'naive-ui'
+import { NTag, NSwitch } from 'naive-ui'
 import { computed } from 'vue'
 import {
   getSkillSourceLink,
@@ -83,7 +72,7 @@ const props = defineProps({
   staleDays: { type: Number, default: 30 }
 })
 
-defineEmits(['click', 'toggle', 'approve'])
+defineEmits(['click', 'toggle'])
 
 const showUsageTag = computed(() => Boolean(
   props.skill?.usage

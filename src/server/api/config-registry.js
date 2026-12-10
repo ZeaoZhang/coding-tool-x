@@ -141,7 +141,6 @@ function getEffectiveSkillRegistryItems() {
       hasControl = true;
       controlKeys[platform] = control.controlKey || controlKey;
       platforms[platform] = control.enabled === true
-        && control.trust === 'approved'
         && control.artifact?.state === 'ready';
     }
     return [
