@@ -398,6 +398,7 @@ function buildSnapshot(payload, {
         ? sourceModelId
         : normalizeString(model.id || rawModelId);
       if (EXPIRED_STATUSES.has(status)
+        && !(status === 'deprecated' && rule.includeDeprecated === true)
         && !previousReferences.has(candidateRuntimeId.toLowerCase())
         && !previousReferences.has(sourceModelId.toLowerCase())) {
         warnings.push(`${sourceModelId}: excluded because upstream status is ${status}`);

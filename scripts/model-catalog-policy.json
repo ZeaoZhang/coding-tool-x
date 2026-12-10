@@ -32,6 +32,26 @@
       "toolTypes": ["opencode", "omp"],
       "modelPatterns": ["^kimi-"]
     },
+    "minimax": {
+      "runtimeMode": "compatible",
+      "toolTypes": ["opencode", "omp"],
+      "includeDeprecated": true
+    },
+    "minimax-cn": {
+      "runtimeMode": "compatible",
+      "toolTypes": ["opencode", "omp"],
+      "includeDeprecated": true
+    },
+    "minimax-coding-plan": {
+      "runtimeMode": "compatible",
+      "toolTypes": ["opencode", "omp"],
+      "includeDeprecated": true
+    },
+    "minimax-cn-coding-plan": {
+      "runtimeMode": "compatible",
+      "toolTypes": ["opencode", "omp"],
+      "includeDeprecated": true
+    },
     "zai": {
       "runtimeMode": "compatible",
       "toolTypes": ["opencode", "omp"],
