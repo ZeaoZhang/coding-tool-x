@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-10",
+  "lastUpdated": "2026-12-11",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -69,7 +69,8 @@
       "gpt-6-astra-healthcare",
       "gpt-6.1-sol-healthcare",
       "gpt-6.2-astra-healthcare",
-      "gpt-6.2-sol-healthcare"
+      "gpt-6.2-sol-healthcare",
+      "gpt-6.3-astra"
     ],
     "gemini": [
       "gemini-3.1-pro-preview",
@@ -3748,6 +3749,33 @@
       "provider": "openai",
       "reasoning": true,
       "sourceId": "openai/gpt-6.2-sol-healthcare",
+      "supportsTools": true,
+      "toolTypes": [
+        "codex",
+        "opencode",
+        "omp"
+      ]
+    },
+    "gpt-6.3-astra": {
+      "id": "gpt-6.3-astra",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1050000,
+        "output": 128000
+      },
+      "name": "GPT-6.3 Astra",
+      "pricing": {
+        "cacheCreation": 10,
+        "cacheRead": 0.4,
+        "input": 8,
+        "output": 40
+      },
+      "provider": "openai",
+      "reasoning": true,
+      "sourceId": "openai/gpt-6.3-astra",
       "supportsTools": true,
       "toolTypes": [
         "codex",
