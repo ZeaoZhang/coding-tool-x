@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-14",
+  "lastUpdated": "2026-12-15",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -122,6 +122,7 @@
     "deepseek-v4-flash-0731": "alibaba/deepseek-v4-flash-0731",
     "deepseek-v4-flash-vision-exp": "deepseek/deepseek-v4-flash-vision-exp",
     "deepseek-v4-pro": "deepseek/deepseek-v4-pro",
+    "deepseek-v4.1-flash-1214": "alibaba/deepseek-v4.1-flash-1214",
     "gemini-3.1-flash": "gemini-3.1-flash-preview",
     "gemini-3.1-pro": "gemini-3.1-pro-preview",
     "gemini-3.1-pro-high": "gemini-3.1-pro-high",
@@ -263,6 +264,31 @@
       "provider": "alibaba",
       "reasoning": true,
       "sourceId": "alibaba/deepseek-v4-flash-0731",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "alibaba/deepseek-v4.1-flash-1214": {
+      "id": "alibaba/deepseek-v4.1-flash-1214",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 393216
+      },
+      "name": "DeepSeek V4.1 Flash 1214",
+      "pricing": {
+        "cacheRead": 0.006,
+        "input": 0.3,
+        "output": 1.2
+      },
+      "provider": "alibaba",
+      "reasoning": true,
+      "sourceId": "alibaba/deepseek-v4.1-flash-1214",
       "supportsTools": true,
       "toolTypes": [
         "opencode",
@@ -3948,6 +3974,32 @@
         "omp"
       ]
     },
+    "minimax-cn-coding-plan/DeepSeek-Flash": {
+      "id": "minimax-cn-coding-plan/DeepSeek-Flash",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 393216
+      },
+      "name": "DeepSeek V4.1 Flash 1214",
+      "pricing": {
+        "cacheCreation": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "provider": "minimax-cn-coding-plan",
+      "reasoning": true,
+      "sourceId": "minimax-cn-coding-plan/DeepSeek-Flash",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
     "minimax-cn-coding-plan/MiniMax-M2": {
       "id": "minimax-cn-coding-plan/MiniMax-M2",
       "input": [
@@ -4469,6 +4521,32 @@
       "provider": "minimax-cn",
       "reasoning": true,
       "sourceId": "minimax-cn/MiniMax-M4-Highspeed",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "minimax-coding-plan/DeepSeek-Flash": {
+      "id": "minimax-coding-plan/DeepSeek-Flash",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 393216
+      },
+      "name": "DeepSeek V4.1 Flash 1214",
+      "pricing": {
+        "cacheCreation": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "provider": "minimax-coding-plan",
+      "reasoning": true,
+      "sourceId": "minimax-coding-plan/DeepSeek-Flash",
       "supportsTools": true,
       "toolTypes": [
         "opencode",
