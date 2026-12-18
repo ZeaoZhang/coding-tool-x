@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-15",
+  "lastUpdated": "2026-12-18",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -178,6 +178,8 @@
     "MiniMax-M3.1-Flash-Preview": "minimax-coding-plan/MiniMax-M3.1-Flash-Preview",
     "MiniMax-M4": "minimax/MiniMax-M4",
     "MiniMax-M4-Highspeed": "minimax/MiniMax-M4-Highspeed",
+    "mistral-5-flash": "mistral/mistral-5-flash",
+    "mistral-5-nano": "mistral/mistral-5-nano",
     "mistral-large-2411": "mistral/mistral-large-2411",
     "mistral-large-2512": "mistral/mistral-large-2512",
     "mistral-large-4": "mistral/mistral-large-4",
@@ -5120,6 +5122,56 @@
       "provider": "mistral",
       "reasoning": false,
       "sourceId": "mistral/codestral-latest",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "mistral/mistral-5-flash": {
+      "id": "mistral/mistral-5-flash",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1048576,
+        "output": 262144
+      },
+      "name": "Mistral 5 Flash",
+      "pricing": {
+        "cacheRead": 0.025,
+        "input": 0.21,
+        "output": 0.6
+      },
+      "provider": "mistral",
+      "reasoning": true,
+      "sourceId": "mistral/mistral-5-flash",
+      "supportsTools": true,
+      "toolTypes": [
+        "opencode",
+        "omp"
+      ]
+    },
+    "mistral/mistral-5-nano": {
+      "id": "mistral/mistral-5-nano",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1048576,
+        "output": 262144
+      },
+      "name": "Mistral 5 Nano",
+      "pricing": {
+        "cacheRead": 0.0125,
+        "input": 0.105,
+        "output": 0.3
+      },
+      "provider": "mistral",
+      "reasoning": true,
+      "sourceId": "mistral/mistral-5-nano",
       "supportsTools": true,
       "toolTypes": [
         "opencode",
