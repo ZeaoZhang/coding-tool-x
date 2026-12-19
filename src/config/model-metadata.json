@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-18",
+  "lastUpdated": "2026-12-19",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -99,7 +99,8 @@
       "gemini-pro-latest",
       "gemini-4-carbon",
       "gemini-4-hydrogen",
-      "gemini-4-neon"
+      "gemini-4-neon",
+      "gemini-helium"
     ]
   },
   "defaultSpeedTestModels": {
@@ -2752,6 +2753,32 @@
         "omp"
       ]
     },
+    "gemini-helium": {
+      "id": "gemini-helium",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1048576,
+        "output": 65536
+      },
+      "name": "Gemini Helium",
+      "pricing": {
+        "cacheRead": 0.075,
+        "input": 1.5,
+        "output": 7.5
+      },
+      "provider": "google",
+      "reasoning": true,
+      "sourceId": "google/gemini-helium",
+      "supportsTools": true,
+      "toolTypes": [
+        "gemini",
+        "opencode",
+        "omp"
+      ]
+    },
     "gemini-pro-latest": {
       "id": "gemini-pro-latest",
       "input": [
@@ -5136,7 +5163,7 @@
       ],
       "limit": {
         "context": 1048576,
-        "output": 262144
+        "output": 256000
       },
       "name": "Mistral 5 Flash",
       "pricing": {
@@ -5161,7 +5188,7 @@
       ],
       "limit": {
         "context": 1048576,
-        "output": 262144
+        "output": 256000
       },
       "name": "Mistral 5 Nano",
       "pricing": {
