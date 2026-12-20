@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-19",
+  "lastUpdated": "2026-12-20",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -2255,9 +2255,9 @@
       },
       "name": "Gemini 2.5 Pro",
       "pricing": {
-        "cacheRead": 0.075,
-        "input": 0.75,
-        "output": 3.75
+        "cacheRead": 0.15,
+        "input": 1.5,
+        "output": 7.5
       },
       "provider": "google",
       "reasoning": true,
@@ -2531,9 +2531,9 @@
       },
       "name": "Gemini 3.6 Flash",
       "pricing": {
-        "cacheRead": 0.075,
-        "input": 0.75,
-        "output": 3.75
+        "cacheRead": 0.15,
+        "input": 1.5,
+        "output": 7.5
       },
       "provider": "google",
       "reasoning": true,
@@ -2557,9 +2557,9 @@
       },
       "name": "Gemini 3.7 Flash",
       "pricing": {
-        "cacheRead": 0.075,
-        "input": 0.75,
-        "output": 3.75
+        "cacheRead": 0.15,
+        "input": 1.5,
+        "output": 7.5
       },
       "provider": "google",
       "reasoning": true,
@@ -2583,9 +2583,9 @@
       },
       "name": "Gemini 3.8 Flash",
       "pricing": {
-        "cacheRead": 0.075,
-        "input": 0.75,
-        "output": 3.75
+        "cacheRead": 0.15,
+        "input": 1.5,
+        "output": 7.5
       },
       "provider": "google",
       "reasoning": true,
@@ -2713,9 +2713,9 @@
       },
       "name": "Gemini Flash Latest",
       "pricing": {
-        "cacheRead": 0.075,
-        "input": 0.75,
-        "output": 3.75
+        "cacheRead": 0.15,
+        "input": 1.5,
+        "output": 7.5
       },
       "provider": "google",
       "reasoning": true,
