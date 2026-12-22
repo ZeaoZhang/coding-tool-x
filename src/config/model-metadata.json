@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-20",
+  "lastUpdated": "2026-12-22",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -21,7 +21,9 @@
       "claude-opus-5-5",
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
-      "claude-fable-5-2"
+      "claude-fable-5-2",
+      "claude-opus-5-6",
+      "claude-sonnet-5-6"
     ],
     "codex": [
       "gpt-5.5",
@@ -1932,6 +1934,33 @@
         "omp"
       ]
     },
+    "claude-opus-5-6": {
+      "id": "claude-opus-5-6",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 128000
+      },
+      "name": "Claude Opus 5.6",
+      "pricing": {
+        "cacheCreation": 5,
+        "cacheRead": 0.2,
+        "input": 4,
+        "output": 20
+      },
+      "provider": "anthropic",
+      "reasoning": true,
+      "sourceId": "anthropic/claude-opus-5-6",
+      "supportsTools": true,
+      "toolTypes": [
+        "claude",
+        "opencode",
+        "omp"
+      ]
+    },
     "claude-sonnet-4-5": {
       "id": "claude-sonnet-4-5",
       "input": [
@@ -2060,6 +2089,33 @@
       "provider": "anthropic",
       "reasoning": true,
       "sourceId": "anthropic/claude-sonnet-5-5",
+      "supportsTools": true,
+      "toolTypes": [
+        "claude",
+        "opencode",
+        "omp"
+      ]
+    },
+    "claude-sonnet-5-6": {
+      "id": "claude-sonnet-5-6",
+      "input": [
+        "text",
+        "image"
+      ],
+      "limit": {
+        "context": 1000000,
+        "output": 128000
+      },
+      "name": "Claude Sonnet 5.6",
+      "pricing": {
+        "cacheCreation": 2.5,
+        "cacheRead": 0.1,
+        "input": 2,
+        "output": 10
+      },
+      "provider": "anthropic",
+      "reasoning": true,
+      "sourceId": "anthropic/claude-sonnet-5-6",
       "supportsTools": true,
       "toolTypes": [
         "claude",
@@ -6152,7 +6208,7 @@
         "image"
       ],
       "limit": {
-        "context": 64000,
+        "context": 65536,
         "output": 16384
       },
       "name": "GLM-4.5V",
