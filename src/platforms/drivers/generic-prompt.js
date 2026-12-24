@@ -13,8 +13,15 @@ function resolveTarget(manifest) {
   return path.resolve(home || process.cwd(), raw);
 }
 
+function isInsideHome(manifest, target) {
+  const home = manifest.paths && manifest.paths.home;
+  if (!home) return false;
+  const relative = path.relative(path.resolve(home), path.resolve(target));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
 function createGenericPromptDriver({ platform, manifest = {}, fsImpl = fs } = {}) {
-  return createSecureFileDriver({
+  const driver = createSecureFileDriver({
     platform,
     capability: 'prompts',
     manifest,
@@ -36,6 +43,23 @@ function createGenericPromptDriver({ platform, manifest = {}, fsImpl = fs } = {}
       return text;
     }
   });
+  let promptPath;
+  try {
+    promptPath = resolveTarget(manifest);
+  } catch {
+    promptPath = undefined;
+  }
+  return {
+    ...driver,
+    ...(promptPath ? { path: promptPath } : {}),
+    async read() {
+      const result = await driver.read();
+      if (result && result.status === 'failed' && result.cause?.code === 'ENOENT' && promptPath && isInsideHome(manifest, promptPath)) {
+        return '';
+      }
+      return result;
+    }
+  };
 }
 
 module.exports = { createGenericPromptDriver };

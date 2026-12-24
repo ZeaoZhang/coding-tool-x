@@ -21,6 +21,7 @@
 - **配置驱动通知设置** - Hooks capability、可信 hooks/provider adapter 和公开字段 schema 统一从平台注册表发现；设置面板可消费新增平台/provider 描述，无需重复维护前端模板。
 
 ### Fixed
+- **Prompts 写入路径** - OMP 改为写入全局 `<agentDir>/AGENTS.md`（默认 `~/.omp/agent/AGENTS.md`），不再写入受管 prompt template；OpenCode 全局提示词写入 `<config>/AGENTS.md`，项目模板仍写入 `.opencode/AGENTS.md`；通用提示词读取在平台目录或文件缺失时返回空内容，并在状态中暴露实际路径。
 - 重复启用同一 Skill 会保留链接归属记录。来源和目标 CLI 同时启用时，技能库继续显示来源，并可独立关闭各目标。
 - 撤销 Skill 信任会解除已分发的受管链接。无法安全解除时，接口列出失败目标并保留重试所需的记录。
 - 升级会校验旧 Skill 的文件内容和可执行权限，保留可验证的审批状态，并合并能够确认来自同一原生目录的重复登记。

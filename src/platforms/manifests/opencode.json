@@ -94,7 +94,7 @@
   "logFile": "opencode-proxy.log",
   "logColor": "yellow",
   "statisticsPath": "/api/opencode/statistics",
-  "promptFile": ".opencode/AGENTS.md",
+  "promptFile": "AGENTS.md",
   "promptLabel": "OpenCode",
   "api": {
     "prefix": "opencode",

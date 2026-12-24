@@ -27,13 +27,14 @@ function getAiConfigMap(registry = getPlatformContext().registry) {
     registry.list({ enabledOnly: true })
       .filter(platform => platform && platform.key)
       .filter(platform => platform.resourceTypes?.commands !== false)
-      .map(platform => [platform.key, {
-        fileName: platform.promptFile || null,
-        name: platform.promptLabel
-          || (platform.promptFile
-            ? (platform.label || platform.title || platform.key)
-            : `${platform.label || platform.title || platform.key} command templates`)
-      }])
+      .map(platform => {
+        const label = platform.label || platform.title || platform.key;
+        const fileName = platform.projectResources?.instruction?.path ?? platform.promptFile ?? null;
+        return [platform.key, {
+          fileName,
+          name: fileName ? (platform.promptLabel || label) : `${label} command templates`
+        }];
+      })
   );
 }
 

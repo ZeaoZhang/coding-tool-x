@@ -152,7 +152,7 @@ describe('prompts-service initialization and preset management', () => {
 });
 
 describe('prompts-service platform sync', () => {
-  test('activatePreset writes registry-backed prompt files and OMP prompt templates', async () => {
+  test('activatePreset writes registry-backed prompt files including OMP global AGENTS.md', async () => {
     const promptsService = require('../../../src/server/services/prompts-service');
     promptsService.savePreset({
       id: 'team-preset',
@@ -169,7 +169,8 @@ describe('prompts-service platform sync', () => {
     expect(fs.existsSync(path.join(testDir, '.codex', 'AGENTS.md'))).toBe(false);
     expect(fs.readFileSync(path.join(testDir, '.gemini', 'GEMINI.md'), 'utf8')).toBe('team instructions');
     expect(fs.readFileSync(path.join(testDir, 'opencode', 'AGENTS.md'), 'utf8')).toBe('team instructions');
-    expect(fs.readFileSync(ompTemplatePath, 'utf8')).toContain('team instructions');
+    expect(fs.readFileSync(path.join(testDir, 'omp-agent', 'AGENTS.md'), 'utf8')).toBe('team instructions');
+    expect(fs.existsSync(ompTemplatePath)).toBe(false);
   });
 
   test('deactivatePrompt clears active preset and removes prompt files', async () => {
@@ -192,11 +193,12 @@ describe('prompts-service platform sync', () => {
     expect(result.omp).toBe(true);
     expect(active.activePresetId).toBeNull();
     expect(fs.existsSync(path.join(globalClaudeDir, 'CLAUDE.md'))).toBe(false);
+    expect(fs.existsSync(path.join(testDir, 'omp-agent', 'AGENTS.md'))).toBe(false);
     expect(fs.existsSync(path.join(testDir, 'omp-agent', 'prompts', 'coding-tool-x', 'prompt.md'))).toBe(false);
     expect(fs.existsSync(userTemplate)).toBe(true);
   });
 
-  test('activates OMP-only presets as native prompt templates', async () => {
+  test('activates OMP-only presets into the global AGENTS.md', async () => {
     const promptsService = require('../../../src/server/services/prompts-service');
     promptsService.savePreset({
       id: 'first',
@@ -207,8 +209,8 @@ describe('prompts-service platform sync', () => {
 
     await promptsService.activatePreset('first');
 
-    expect(fs.readFileSync(path.join(testDir, 'omp-agent', 'prompts', 'coding-tool-x', 'prompt.md'), 'utf8'))
-      .toContain('first instructions');
+    expect(fs.readFileSync(path.join(testDir, 'omp-agent', 'AGENTS.md'), 'utf8')).toBe('first instructions');
+    expect(fs.existsSync(path.join(testDir, 'omp-agent', 'prompts', 'coding-tool-x', 'prompt.md'))).toBe(false);
   });
 });
 
@@ -226,7 +228,10 @@ describe('prompts-service import and stats', () => {
     expect(imported.name).toBe('Imported Codex');
     expect(imported.apps.codex).toBe(true);
     expect(platformStatus.codex.exists).toBe(true);
-    expect(platformStatus.omp).toEqual(expect.objectContaining({ exists: false }));
+    expect(platformStatus.omp).toEqual(expect.objectContaining({
+      path: path.join(testDir, 'omp-agent', 'AGENTS.md'),
+      exists: false
+    }));
     expect(stats.total).toBeGreaterThanOrEqual(4);
   });
 
@@ -251,7 +256,7 @@ describe('legacy prompt file adapters', () => {
       expect(fs.existsSync(promptPath)).toBe(false);
     }
 
-    const ompPromptPath = path.join(testDir, 'omp-agent', 'prompts', 'coding-tool-x', 'prompt.md');
+    const ompPromptPath = path.join(testDir, 'omp-agent', 'AGENTS.md');
     expect(promptsService.writePlatformPrompt('omp', 'omp prompt')).toBe('omp prompt');
     expect(promptsService.readPlatformPrompt('omp')).toBe('omp prompt');
     expect(fs.existsSync(ompPromptPath)).toBe(true);

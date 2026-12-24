@@ -97,7 +97,7 @@
     }
   },
   "promptFile": null,
-  "promptLabel": "OMP command templates",
+  "promptLabel": "OMP",
   "api": {
     "prefix": "omp",
     "routes": [
