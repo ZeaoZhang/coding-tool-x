@@ -79,6 +79,8 @@ OAuth 凭证与项目配置由本地服务管理。请勿将密钥写入项目�
 
 平台 Manifest 位于 `~/.cc-tool/config/platforms.json`，原生路径覆盖位于 `~/.cc-tool/config/platform-paths.json`。扩展 Manifest 只能引用项目内置的 allowlisted driver，不支持加载任意 Node.js 模块或执行 shell 命令。
 
+全局提示词文件：Claude `~/.claude/CLAUDE.md`、Codex `${CODEX_HOME:-~/.codex}/AGENTS.md`、Gemini `~/.gemini/GEMINI.md`、OpenCode `${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md`、OMP `<agentDir>/AGENTS.md`（默认 `~/.omp/agent/AGENTS.md`，可用 `omp config path` 查询 agent 目录）。
+
 ## 从源码运行
 
 ```bash
