@@ -15,7 +15,7 @@ client.interceptors.response.use(
     if (error.response && error.response.data) {
       const errorData = error.response.data
       // 创建一个新的错误对象，保留原始错误信息
-      const enhancedError = new Error(errorData.message || error.message)
+      const enhancedError = new Error(errorData.message || errorData.error || error.message)
       enhancedError.response = error.response
       enhancedError.status = error.response.status
       enhancedError.data = errorData

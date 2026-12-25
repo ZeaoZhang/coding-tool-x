@@ -73,9 +73,6 @@
         <div class="stats-bar">
           <span class="stats-text">
             共 {{ presetCount }} 个预设
-            <template v-if="presetCount > 0">
-              · 自定义: {{ stats.custom }} · 内置模板: {{ stats.builtin }}
-            </template>
           </span>
         </div>
 
@@ -105,7 +102,6 @@
                       <CheckmarkCircleOutline />
                     </n-icon>
                     <span class="preset-name">{{ preset.name }}</span>
-                    <n-tag v-if="preset.isBuiltin" size="tiny" :bordered="false" type="info">模板</n-tag>
                     <n-tag v-if="preset.isImported" size="tiny" :bordered="false" type="warning">已导入</n-tag>
                   </div>
                   <div class="card-actions">
@@ -124,9 +120,9 @@
                       </template>
                     </n-button>
                     <n-button
-                      v-if="!preset.isBuiltin"
                       quaternary
                       size="tiny"
+                      :aria-label="`删除 ${preset.name}`"
                       @click="confirmDelete(preset)"
                     >
                       <template #icon>
@@ -211,21 +207,13 @@ const deactivating = ref(false)
 const { byCapability } = useEnabledCliPlatforms()
 const promptPlatforms = computed(() => byCapability('prompts'))
 const presetList = computed(() => {
-  const list = Object.values(presets.value)
-
-  // 分离用户预设和内置模板
-  const userPresets = list.filter(p => !p.isBuiltin)
-  const builtinPresets = list.filter(p => p.isBuiltin)
-
-  // 用户预设：激活的排最前，然后按更新时间排序
-  userPresets.sort((a, b) => {
+  const list = Object.values(presets.value).filter(Boolean)
+  list.sort((a, b) => {
     if (a.id === activePresetId.value) return -1
     if (b.id === activePresetId.value) return 1
     return (b.updatedAt || 0) - (a.updatedAt || 0)
   })
-
-  // 合并：用户预设在前，内置模板在后
-  return [...userPresets, ...builtinPresets]
+  return list
 })
 
 const presetCount = computed(() => presetList.value.length)
@@ -234,14 +222,6 @@ const existingIds = computed(() => Object.keys(presets.value))
 
 const activePreset = computed(() => {
   return activePresetId.value ? presets.value[activePresetId.value] : null
-})
-
-const stats = computed(() => {
-  const list = presetList.value
-  return {
-    builtin: list.filter(p => p.isBuiltin).length,
-    custom: list.filter(p => !p.isBuiltin).length
-  }
 })
 
 const importOptions = computed(() => promptPlatforms.value.map(platform => ({

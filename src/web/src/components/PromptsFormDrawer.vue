@@ -23,7 +23,6 @@
             <n-input
               v-model:value="form.id"
               placeholder="唯一标识符，如 my-preset"
-              :disabled="isEditing && editingPreset?.isBuiltin"
             />
             <p v-if="idError" class="form-error">{{ idError }}</p>
           </div>
@@ -217,11 +216,6 @@ async function handleSave() {
           platform.key,
           form.apps[platform.key] === true
         ]))
-    }
-
-    // 保留内置标记
-    if (props.editingPreset?.isBuiltin) {
-      preset.isBuiltin = true
     }
 
     const result = await savePreset(preset)

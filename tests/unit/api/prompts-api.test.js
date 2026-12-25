@@ -201,6 +201,37 @@ describe('prompts api platform routes', () => {
     }
   });
 
+  test('returns service 4xx errors for missing or empty platform prompt files', async () => {
+    const missing = new Error('codex 的提示词文件不存在: /tmp/AGENTS.md');
+    missing.status = 404;
+    missing.code = 'prompt_file_missing';
+    missing.platform = 'codex';
+    missing.capability = 'prompts';
+    promptsService.importFromPlatform.mockRejectedValueOnce(missing);
+
+    const missingRes = await request(buildApp()).post('/import/codex', { name: 'Missing' });
+
+    expect(missingRes.status).toBe(404);
+    expect(missingRes.body).toMatchObject({
+      success: false,
+      error: 'codex 的提示词文件不存在: /tmp/AGENTS.md',
+      message: 'codex 的提示词文件不存在: /tmp/AGENTS.md',
+      code: 'prompt_file_missing'
+    });
+
+    const empty = new Error('omp 的提示词文件为空: /tmp/AGENTS.md');
+    empty.status = 400;
+    empty.code = 'prompt_empty';
+    empty.platform = 'omp';
+    empty.capability = 'prompts';
+    promptsService.importFromPlatform.mockRejectedValueOnce(empty);
+
+    const emptyRes = await request(buildApp()).post('/import/omp', { name: 'Empty' });
+
+    expect(emptyRes.status).toBe(400);
+    expect(emptyRes.body.code).toBe('prompt_empty');
+  });
+
   test('reads platform prompt, imports preset, and returns stats', async () => {
     const app = buildApp();
     const readRes = await request(app).get('/platform/claude');

@@ -110,78 +110,6 @@ function normalizeApps(apps = {}, defaults = {
   return normalized;
 }
 
-// 内置模板（不是"默认"，只是可选模板）
-const BUILTIN_TEMPLATES = [
-  {
-    id: 'tpl-code-review',
-    name: '代码审查',
-    description: '专注于代码审查和改进建议',
-    content: `# 代码审查专家
-
-你是一个专业的代码审查专家，帮助用户审查代码并提供改进建议。
-
-## 审查重点
-- **代码质量**: 可读性、可维护性、命名规范
-- **性能**: 算法复杂度、资源使用、潜在瓶颈
-- **安全**: 常见漏洞、输入验证、敏感数据处理
-- **最佳实践**: 设计模式、SOLID 原则、DRY 原则
-
-## 输出格式
-1. 总体评价
-2. 具体问题列表（按严重程度排序）
-3. 改进建议和示例代码
-`,
-    apps: { claude: true, codex: true, gemini: true, opencode: true },
-    isBuiltin: true
-  },
-  {
-    id: 'tpl-debugging',
-    name: '调试专家',
-    description: '帮助定位和解决代码问题',
-    content: `# 调试专家
-
-你是一个经验丰富的调试专家，帮助用户定位和解决代码中的问题。
-
-## 调试方法
-1. **理解问题**: 先完整理解错误信息和预期行为
-2. **复现问题**: 确定问题的触发条件
-3. **缩小范围**: 通过二分法定位问题代码
-4. **根因分析**: 找到问题的根本原因，而非表面症状
-5. **验证修复**: 确保修复不会引入新问题
-
-## 输出格式
-- 问题分析
-- 可能的原因（按可能性排序）
-- 建议的解决方案
-- 预防措施
-`,
-    apps: { claude: true, codex: true, gemini: true, opencode: true },
-    isBuiltin: true
-  },
-  {
-    id: 'tpl-refactor',
-    name: '重构助手',
-    description: '帮助优化和重构代码结构',
-    content: `# 重构助手
-
-你是一个代码重构专家，帮助用户优化代码结构和质量。
-
-## 重构原则
-- **小步前进**: 每次只做一个小改动
-- **保持可用**: 每次重构后代码都应该能正常运行
-- **测试保障**: 确保有测试覆盖，重构后测试通过
-
-## 常见重构手法
-- 提取函数/方法
-- 重命名（变量、函数、类）
-- 移动代码到合适位置
-- 简化条件表达式
-- 消除重复代码
-`,
-    apps: { claude: true, codex: true, gemini: true, opencode: true },
-    isBuiltin: true
-  }
-];
 
 /**
  * 确保目录存在
@@ -236,15 +164,6 @@ function initPromptsData() {
       activePresetId: null // 没有默认激活的预设
     };
 
-    // 添加内置模板
-    BUILTIN_TEMPLATES.forEach(tpl => {
-      initialData.presets[tpl.id] = {
-        ...tpl,
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      };
-    });
-
     const existingContent = getPromptPlatformKeys().includes('claude')
       ? readPlatformPrompt('claude')
       : '';
@@ -255,7 +174,6 @@ function initPromptsData() {
         description: '从现有配置导入',
         content: existingContent,
         apps: normalizeApps({ claude: true, codex: false, gemini: false, opencode: false, omp: false }),
-        isBuiltin: false,
         isImported: true,
         createdAt: Date.now(),
         updatedAt: Date.now()
@@ -269,7 +187,26 @@ function initPromptsData() {
   }
 
   let updated = false;
-  for (const preset of Object.values(data.presets || {})) {
+  if (!data.presets || typeof data.presets !== 'object' || Array.isArray(data.presets)) {
+    data.presets = {};
+    updated = true;
+  }
+
+  for (const [id, preset] of Object.entries(data.presets)) {
+    if (!preset || typeof preset !== 'object') {
+      delete data.presets[id];
+      updated = true;
+      continue;
+    }
+    if (preset.isBuiltin) {
+      delete data.presets[id];
+      if (data.activePresetId === id) data.activePresetId = null;
+      updated = true;
+      continue;
+    }
+  }
+
+  for (const preset of Object.values(data.presets)) {
     const normalizedApps = normalizeApps(preset.apps);
     const sourceApps = preset.apps && typeof preset.apps === 'object' && !Array.isArray(preset.apps)
       ? preset.apps
@@ -291,23 +228,18 @@ function initPromptsData() {
 }
 
 /**
- * 获取所有预设（内置模板排在后面）
+ * 获取所有预设
  */
 function getAllPresets() {
   const data = initPromptsData();
 
-  // 分离用户预设和内置模板
-  const presets = Object.values(data.presets);
-  const userPresets = presets.filter(p => !p.isBuiltin);
-  const builtinPresets = presets.filter(p => p.isBuiltin);
+  const presets = Object.values(data.presets)
+    .filter(preset => preset && typeof preset === 'object');
+  presets.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
-  // 用户预设按更新时间排序，内置模板保持固定顺序
-  userPresets.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-
-  // 合并：用户预设在前，内置模板在后
   const sortedPresets = {};
-  [...userPresets, ...builtinPresets].forEach(p => {
-    sortedPresets[p.id] = p;
+  presets.forEach(preset => {
+    sortedPresets[preset.id] = preset;
   });
 
   return {
@@ -352,16 +284,12 @@ function savePreset(preset) {
   const existing = data.presets[preset.id];
   const wasActive = data.activePresetId === preset.id;
 
-  // 内置模板不允许修改
-  if (existing && existing.isBuiltin) {
-    throw new Error('不能修改内置模板');
-  }
-
   // 设置时间戳
   if (!existing) {
     preset.createdAt = Date.now();
   }
   preset.updatedAt = Date.now();
+  delete preset.isBuiltin;
 
   // 确保 apps 字段存在
   preset.apps = normalizeApps(preset.apps);
@@ -388,10 +316,6 @@ function deletePreset(id) {
 
   if (!preset) {
     return false;
-  }
-
-  if (preset.isBuiltin) {
-    throw new Error('不能删除内置模板');
   }
 
   // 如果删除的是当前激活的预设，清空激活状态
@@ -612,13 +536,27 @@ function getPlatformStatus() {
 /**
  * 从平台导入提示词作为新预设
  */
+function createPromptImportError(platform, driver) {
+  const pathValue = typeof driver?.path === 'string' ? driver.path : null;
+  const exists = pathValue ? fs.existsSync(pathValue) : false;
+  const missing = Boolean(pathValue && !exists);
+  const error = new Error(pathValue
+    ? `${platform} 的提示词文件${missing ? '不存在' : '为空'}: ${pathValue}`
+    : `${platform} 的提示词文件为空`);
+  error.status = missing ? 404 : 400;
+  error.code = missing ? 'prompt_file_missing' : 'prompt_empty';
+  error.platform = platform;
+  error.capability = 'prompts';
+  return error;
+}
+
 function importFromPlatform(platform, presetName) {
-  const normalizedPlatform = requirePromptCapability(platform).platform;
+  const { platform: normalizedPlatform, driver } = requirePromptCapability(platform);
   const contentResult = readPlatformPrompt(normalizedPlatform);
 
   const createPreset = content => {
     if (!content.trim()) {
-      throw new Error(`${normalizedPlatform} 的提示词文件为空`);
+      throw createPromptImportError(normalizedPlatform, driver);
     }
 
     const id = `imported-${normalizedPlatform}-${Date.now()}`;
@@ -629,7 +567,6 @@ function importFromPlatform(platform, presetName) {
       description: `从 ${normalizedPlatform} 导入的提示词`,
       content,
       apps: normalizeApps(emptyApps),
-      isBuiltin: false,
       createdAt: Date.now(),
       updatedAt: Date.now()
     };
@@ -648,12 +585,12 @@ function importFromPlatform(platform, presetName) {
  */
 function getStats() {
   const data = initPromptsData();
-  const presets = Object.values(data.presets);
+  const presets = Object.values(data.presets).filter(preset => preset && typeof preset === 'object');
 
   return {
     total: presets.length,
-    builtin: presets.filter(p => p.isBuiltin).length,
-    custom: presets.filter(p => !p.isBuiltin).length,
+    builtin: 0,
+    custom: presets.length,
     activePresetId: data.activePresetId
   };
 }

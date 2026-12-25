@@ -69,6 +69,7 @@ describe('PromptsDrawer capability filtering', () => {
           drawer: { template: '<div><slot /></div>' },
           'drawer-content': { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' },
           dropdown: { template: '<div><slot /></div>' },
+          spin: { template: '<div><slot /></div>' },
           PromptsFormDrawer: FormStub
         }
       }
@@ -79,6 +80,8 @@ describe('PromptsDrawer capability filtering', () => {
 
     expect(wrapper.text()).toContain('Alpha')
     expect(wrapper.text()).not.toContain('Hidden CLI')
+    expect(wrapper.text()).not.toContain('内置模板')
+    expect(wrapper.find('[aria-label="删除 Review"]').exists()).toBe(true)
     expect(wrapper.findComponent(FormStub).props('platforms')).toEqual([alpha])
   })
 
@@ -97,6 +100,7 @@ describe('PromptsDrawer capability filtering', () => {
           drawer: { template: '<div><slot /></div>' },
           'drawer-content': { template: '<div><slot name="header" /><slot /><slot name="footer" /></div>' },
           dropdown: { template: '<div><slot /></div>' },
+          spin: { template: '<div><slot /></div>' },
           PromptsFormDrawer: FormStub
         }
       }
