@@ -115,7 +115,7 @@ afterEach(() => {
 });
 
 describe('prompts-service initialization and preset management', () => {
-  test('initializes with builtins and imports existing Claude prompt as current preset', () => {
+  test('initializes without built-in prompts and imports existing Claude prompt as current preset', () => {
     const claudePromptPath = path.join(globalClaudeDir, 'CLAUDE.md');
     fs.mkdirSync(path.dirname(claudePromptPath), { recursive: true });
     fs.writeFileSync(claudePromptPath, '# Existing prompt', 'utf8');
@@ -125,17 +125,40 @@ describe('prompts-service initialization and preset management', () => {
 
     expect(result.activePresetId).toBe('current');
     expect(result.presets.current.content).toBe('# Existing prompt');
-    expect(Object.keys(result.presets)).toContain('tpl-code-review');
+    expect(Object.keys(result.presets)).toEqual(['current']);
   });
 
-  test('savePreset normalizes apps and deletePreset prevents builtin removal', () => {
+  test('removes legacy built-in prompts on load and allows deleting every preset', () => {
+    const storeDir = path.join(testDir, 'store');
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'prompts.json'), JSON.stringify({
+      activePresetId: 'tpl-code-review',
+      presets: {
+        'tpl-code-review': { id: 'tpl-code-review', name: '代码审查', content: 'old', isBuiltin: true },
+        'tpl-debugging': { id: 'tpl-debugging', name: '调试专家', content: 'old', isBuiltin: true },
+        'tpl-refactor': { id: 'tpl-refactor', name: '重构助手', content: 'old', isBuiltin: true },
+        custom: { id: 'custom', name: 'Custom', content: 'hello' }
+      }
+    }), 'utf8');
+
+    const promptsService = require('../../../src/server/services/prompts-service');
+    const result = promptsService.getAllPresets();
+
+    expect(Object.keys(result.presets)).toEqual(['custom']);
+    expect(result.activePresetId).toBeNull();
+    expect(promptsService.getStats()).toMatchObject({ total: 1, builtin: 0, custom: 1 });
+    expect(promptsService.deletePreset('custom')).toBe(true);
+  });
+
+  test('savePreset normalizes apps and does not retain built-in flags', () => {
     const promptsService = require('../../../src/server/services/prompts-service');
 
     const saved = promptsService.savePreset({
       id: 'custom',
       name: 'Custom',
       content: 'hello',
-      apps: { claude: true, omp: true }
+      apps: { claude: true, omp: true },
+      isBuiltin: true
     });
 
     expect(saved.apps).toEqual({
@@ -146,7 +169,7 @@ describe('prompts-service initialization and preset management', () => {
       opencode: false,
       omp: true
     });
-    expect(() => promptsService.deletePreset('tpl-code-review')).toThrow(/内置模板/);
+    expect(saved.isBuiltin).toBeUndefined();
     expect(promptsService.deletePreset('custom')).toBe(true);
   });
 });
@@ -215,6 +238,38 @@ describe('prompts-service platform sync', () => {
 });
 
 describe('prompts-service import and stats', () => {
+  test('returns typed errors for missing and empty prompt files on all platforms', async () => {
+    const promptsService = require('../../../src/server/services/prompts-service');
+
+    for (const platform of ['claude', 'codex', 'gemini', 'opencode', 'omp']) {
+      const error = await Promise.resolve()
+        .then(() => promptsService.importFromPlatform(platform, 'Missing'))
+        .catch(err => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.status).toBe(404);
+      expect(error.code).toBe('prompt_file_missing');
+      expect(error.platform).toBe(platform);
+    }
+
+    const dshError = await Promise.resolve()
+      .then(() => promptsService.importFromPlatform('dsh', 'Missing'))
+      .catch(err => err);
+    expect(dshError.status).toBe(400);
+    expect(dshError.code).toBe('prompt_empty');
+    expect(dshError.platform).toBe('dsh');
+
+    const codexPromptPath = path.join(testDir, '.codex', 'AGENTS.md');
+    fs.mkdirSync(path.dirname(codexPromptPath), { recursive: true });
+    fs.writeFileSync(codexPromptPath, '', 'utf8');
+
+    const emptyError = await Promise.resolve()
+      .then(() => promptsService.importFromPlatform('codex', 'Empty'))
+      .catch(err => err);
+    expect(emptyError.status).toBe(400);
+    expect(emptyError.code).toBe('prompt_empty');
+    expect(emptyError.message).toContain(codexPromptPath);
+  });
+
   test('imports preset from platform file and reports stats', () => {
     const codexPromptPath = path.join(testDir, '.codex', 'AGENTS.md');
     fs.mkdirSync(path.dirname(codexPromptPath), { recursive: true });
@@ -232,7 +287,8 @@ describe('prompts-service import and stats', () => {
       path: path.join(testDir, 'omp-agent', 'AGENTS.md'),
       exists: false
     }));
-    expect(stats.total).toBeGreaterThanOrEqual(4);
+    expect(stats.total).toBe(1);
+    expect(stats.builtin).toBe(0);
   });
 
   test('readPlatformPrompt rejects invalid platforms through service', () => {
