@@ -1,7 +1,7 @@
 {
   "source": "models.dev",
   "sourceUrl": "https://models.dev/api.json",
-  "lastUpdated": "2026-12-25",
+  "lastUpdated": "2026-12-26",
   "defaultModels": {
     "claude": [
       "claude-opus-4-7",
@@ -2661,7 +2661,7 @@
       ],
       "limit": {
         "context": 1048576,
-        "output": 32768
+        "output": 65536
       },
       "name": "Gemini 4 Argon",
       "pricing": {
