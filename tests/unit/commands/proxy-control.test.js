@@ -33,6 +33,27 @@ describe('proxy-control registry integration', () => {
     expect(registry.resolve).toHaveBeenCalledWith('demo-cli');
   });
 
+  it.each([
+    { status: 500, data: { success: true } },
+    { status: 200, data: { success: false, message: 'drain failed' } },
+    { status: 200, data: { status: 'failed', error: 'handoff failed' } },
+    { status: 200, data: {} }
+  ])('does not start a replacement after an unsuccessful stop: %j', async (failure) => {
+    const httpRequest = vi.fn(async () => failure);
+    const control = createProxyControl({ registry: makeRegistry(), httpRequest });
+    await expect(control.restart('demo-cli')).rejects.toThrow();
+    expect(httpRequest).not.toHaveBeenCalledWith('POST', expect.stringMatching(/\/start$/));
+  });
+
+  it('verifies the proxy has drained before restart', async () => {
+    const httpRequest = vi.fn(async (method) => ({
+      status: 200, data: method === 'POST' ? { success: true } : { proxy: { running: true } }
+    }));
+    const control = createProxyControl({ registry: makeRegistry(), httpRequest });
+    await expect(control.restart('demo-cli')).rejects.toThrow();
+    expect(httpRequest).not.toHaveBeenCalledWith('POST', expect.stringMatching(/\/start$/));
+  });
+
   it('keeps manifest metadata in service labels without a platform switch', () => {
     const registry = {
       resolve: () => ({

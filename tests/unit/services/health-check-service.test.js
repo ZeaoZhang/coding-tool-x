@@ -85,6 +85,13 @@ describe('ensureProjectClaudeDir', () => {
 });
 
 describe('healthCheckAllProjects', () => {
+  test('inspection reports missing directories without repairing them', () => {
+    const result = healthCheckAllProjects([{ fullPath: testDir }], { repair: false });
+    expect(result.summary).toMatchObject({ healthy: 0, created: 0, missing: 1 });
+    expect(result.results[0].sessionsDirExists).toBe(false);
+    expect(fs.existsSync(path.join(testDir, '.claude'))).toBe(false);
+  });
+
   test('empty array returns zero summary and empty results', () => {
     const result = healthCheckAllProjects([]);
 

@@ -3,6 +3,7 @@
     <template #trigger>
       <button
         class="header-button"
+        :aria-label="tooltip"
         :class="{
           active: active,
           disabled: disabled

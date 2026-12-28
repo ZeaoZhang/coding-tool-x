@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { createSameOriginGuard } = require('../services/network-access');
 const {
+  DEFAULT_UI_CONFIG,
+  displayPreferences,
   loadUIConfig,
   saveUIConfig,
   updateUIConfig,
@@ -12,11 +14,13 @@ router.use(createSameOriginGuard({
   message: '禁止跨站访问 UI 配置接口'
 }));
 
-// Get all UI config
+function sendPreferences(res, config) {
+  res.json({ success: true, config: displayPreferences(config) });
+}
+
 router.get('/', (req, res) => {
   try {
-    const config = loadUIConfig();
-    res.json({ success: true, config });
+    sendPreferences(res, loadUIConfig());
   } catch (error) {
     console.error('Error getting UI config:', error);
     res.status(500).json({ error: error.message });
@@ -30,8 +34,7 @@ router.post('/', (req, res) => {
     if (!config) {
       return res.status(400).json({ error: 'Missing config' });
     }
-    const normalizedConfig = saveUIConfig(config);
-    res.json({ success: true, config: normalizedConfig });
+    sendPreferences(res, saveUIConfig(displayPreferences(config)));
   } catch (error) {
     console.error('Error saving UI config:', error);
     res.status(500).json({ error: error.message });
@@ -43,9 +46,11 @@ router.put('/:key', (req, res) => {
   try {
     const { key } = req.params;
     const { value } = req.body;
+    if (!Object.hasOwn(DEFAULT_UI_CONFIG, key)) {
+      return res.status(400).json({ error: 'Unknown display preference' });
+    }
 
-    const config = updateUIConfig(key, value);
-    res.json({ success: true, config });
+    sendPreferences(res, updateUIConfig(key, value));
   } catch (error) {
     console.error('Error updating UI config:', error);
     res.status(500).json({ error: error.message });
@@ -57,9 +62,11 @@ router.put('/:parentKey/:childKey', (req, res) => {
   try {
     const { parentKey, childKey } = req.params;
     const { value } = req.body;
+    if (!Object.hasOwn(DEFAULT_UI_CONFIG, parentKey) || typeof DEFAULT_UI_CONFIG[parentKey] !== 'object') {
+      return res.status(400).json({ error: 'Unknown display preference group' });
+    }
 
-    const config = updateNestedUIConfig(parentKey, childKey, value);
-    res.json({ success: true, config });
+    sendPreferences(res, updateNestedUIConfig(parentKey, childKey, value));
   } catch (error) {
     console.error('Error updating nested UI config:', error);
     res.status(500).json({ error: error.message });

@@ -412,35 +412,19 @@ function searchSessions(keyword) {
     const sessions = getSessionRowsByProjectId(project.id);
     for (const session of sessions) {
       const messages = getMessageRowsBySessionId(session.id);
-      const parts = getPartRowsBySessionId(session.id);
 
       const matchedMessages = [];
-      const partsByMessageId = new Map();
-      for (const part of parts) {
-        const existing = partsByMessageId.get(part.message_id) || [];
-        existing.push(part);
-        partsByMessageId.set(part.message_id, existing);
-      }
 
       for (let i = 0; i < messages.length; i++) {
         const message = messages[i];
         const data = parseJsonMaybe(message.data, null);
-        let text = '';
-
-        if (data && data.role === 'user') {
-          text = extractTextFromMessageData(data);
-        } else {
-          const messageParts = partsByMessageId.get(message.id) || [];
-          for (const part of messageParts) {
-            const partData = parseJsonMaybe(part.data, null);
-            text += (text ? '\n' : '') + extractTextFromPartData(partData);
-          }
-        }
+        if (data?.role !== 'user') continue;
+        const text = extractTextFromMessageData(data);
 
         if (text.toLowerCase().includes(lowerKeyword)) {
           matchedMessages.push({
             messageIndex: i,
-            role: data ? (data.role || 'unknown') : 'unknown',
+            role: 'user',
             context: buildContext(text, keyword),
             timestamp: toIsoTime(message.time_created)
           });

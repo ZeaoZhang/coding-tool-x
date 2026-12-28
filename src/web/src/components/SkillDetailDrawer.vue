@@ -10,10 +10,13 @@
             <div class="asset-detail-heading">
               <span class="asset-detail-name">{{ detail?.name || skill?.name || '技能详情' }}</span>
               <div class="asset-detail-meta">
-                <n-tag v-if="detail?.enabled" type="success" size="tiny" :bordered="false">已启用</n-tag>
-                <n-tag v-else type="default" size="tiny" :bordered="false">已关闭</n-tag>
-                <n-tag v-if="detail?.protected" type="default" size="tiny" :bordered="false">受保护</n-tag>
-                <span v-if="detail" class="asset-detail-subtle">{{ formatSkillSourceText(detail) }}</span>
+                <n-tag v-if="detail" :type="detail.enabled ? 'success' : 'default'" size="tiny" :bordered="false">
+                  {{ detail.enabled ? '已启用' : '未启用' }}
+                </n-tag>
+                <n-tag v-if="protectedSource" type="default" size="tiny" :bordered="false">受保护</n-tag>
+                <span v-if="detail" class="asset-detail-subtle">
+                  {{ detail.shared ? '中心库' : formatSkillSourceText(detail) }} · {{ detail.sourceScope === 'project' ? '项目级' : '用户级' }}
+                </span>
               </div>
             </div>
           </div>
@@ -41,6 +44,17 @@
               </div>
 
               <AssetPathField :path="skillPath" />
+              <section v-if="visibleTargets.length" class="asset-detail-info-section">
+                <h3 class="asset-detail-section-title">CLI 生效范围</h3>
+                <div v-for="({ key, target }) in visibleTargets" :key="key" class="target-path">
+                  <strong>{{ detail.labels?.[key] || key }}</strong> · {{ reasons[target.status] || target.status }}
+                  <span v-if="detail.targetReasons?.[key]"> · {{ detail.targetReasons[key] }}</span>
+                  <code v-for="file in detail.targetPaths?.[key]" :key="file">{{ file }}</code>
+                </div>
+              </section>
+              <p v-for="item in detail.shadowedSources" :key="item.sourcePath" class="target-path">
+                已覆盖：{{ item.sourcePath || item.sourceProvider }}
+              </p>
 
               <div class="asset-detail-info-section" v-if="sourceLocation || sourceLink">
                 <h3 class="asset-detail-section-title">来源</h3>
@@ -63,7 +77,7 @@
                 <h3 class="asset-detail-section-title">操作</h3>
                 <div class="asset-detail-actions">
                   <n-button
-                    v-if="!detail.shared && detail.controlKey && detail.cached && !detail.protected && detail.projection?.state !== 'unsupported' && !(scope === 'project' && detail.sourceScope !== 'project')"
+                    v-if="!detail.targets && !detail.shared && detail.controlKey && detail.cached && !protectedSource && detail.managed !== false && !(scope === 'project' && detail.sourceScope !== 'project')"
                     type="primary"
                     size="small"
                     :loading="toggling"
@@ -71,7 +85,7 @@
                   >
                     {{ detail.enabled ? '关闭此技能' : '启用此技能' }}
                   </n-button>
-                  <n-button v-else-if="detail.protected" tertiary size="small" disabled>
+                  <n-button v-else-if="protectedSource" tertiary size="small" disabled>
                     受保护
                   </n-button>
                   <n-button v-else-if="detail.projection?.state === 'unsupported'" tertiary size="small" disabled>
@@ -93,12 +107,21 @@
             </div>
           </n-tab-pane>
 
-          <n-tab-pane name="content" tab="内容">
+          <n-tab-pane name="content" tab="SKILL.md">
             <div v-if="detail.content" class="asset-detail-content" v-html="renderedContent"></div>
             <div v-else class="asset-detail-empty">
               <n-icon :size="44" class="asset-detail-empty-icon"><DocumentTextOutline /></n-icon>
               <p>暂无技能内容</p>
             </div>
+          </n-tab-pane>
+          <n-tab-pane name="files" tab="文件树">
+            <ul class="file-list">
+              <li v-for="file in detail.files" :key="file" :style="{ paddingInlineStart: `${(file.split('/').length - 1) * 12}px` }">
+                <code>{{ file }}</code>
+              </li>
+            </ul>
+            <p v-if="!detail.files?.length">暂无可预览的文件列表</p>
+            <pre v-if="detail.fullContent || detail.content" class="raw-skill">{{ detail.fullContent || detail.content }}</pre>
           </n-tab-pane>
         </n-tabs>
       </div>
@@ -120,6 +143,7 @@ import { marked } from 'marked'
 import { getSharedSkillDetail, getSkillDetail, toggleSkill } from '../api/skills'
 import { setProjectSkillEnabled } from '../api/project-config'
 import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
+import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 import { copyTextToClipboard } from '../utils/clipboard'
 import message from '../utils/message'
 import AssetPathField from './AssetPathField.vue'
@@ -165,8 +189,23 @@ const visible = computed({
 const loading = ref(false)
 const error = ref('')
 const detail = ref(null)
+const { byCapability } = useEnabledCliPlatforms()
+const visibleTargets = computed(() => byCapability('skills').flatMap(({ key }) => {
+  const target = detail.value?.targets?.[key]
+  return target ? [{ key, target }] : []
+}))
 const toggling = ref(false)
 const loadRequestId = ref(0)
+const reasons = {
+  native: '原生目录，受保护', enabled: '受管链接已生效', disabled: '未分发',
+  stale: '仍在使用旧版本', conflict: '路径已被占用，保留现有内容',
+  unsupported: '平台不支持分发', error: '无法验证，请检查路径和权限'
+}
+const protectedSource = computed(() => {
+  const skill = detail.value
+  return skill?.protected || skill?.readonly || skill?.targets?.[props.platform]?.status === 'native'
+    || ['native', 'conflict', 'error', 'unsupported'].includes(skill?.projection?.state)
+})
 
 const bodyContentStyle = {
   height: '100%',
@@ -186,7 +225,7 @@ function sanitizeMarkdownHtml(html) {
 
   const allowedTags = new Set([
     'a', 'abbr', 'b', 'blockquote', 'br', 'code', 'del', 'div', 'em',
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'input', 'li',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'input', 'li',
     'ol', 'p', 'pre', 'span', 'strong', 'sub', 'sup', 'table', 'tbody',
     'td', 'tfoot', 'th', 'thead', 'tr', 'ul'
   ])
@@ -266,6 +305,7 @@ async function loadDetail() {
   const requestId = ++loadRequestId.value
   loading.value = true
   error.value = ''
+  detail.value = null
 
   try {
     const result = props.skill.shared
@@ -283,6 +323,7 @@ async function loadDetail() {
       detail.value = {
         ...props.skill,
         ...result,
+        enabled: props.skill.targets ? Object.values(result.targets || props.skill.targets).some(target => target.enabled) : result.enabled,
         source: result.source || props.skill?.source,
         repoProvider: result.repoProvider || props.skill?.repoProvider,
         repoOwner: result.repoOwner || props.skill?.repoOwner,
@@ -309,8 +350,8 @@ async function handleToggle() {
     toggling.value
     || !detail.value
     || !detail.value.controlKey
-    || detail.value.protected
-    || detail.value.readonly
+    || protectedSource.value
+    || detail.value.targets
     || detail.value.managed === false
     || detail.value.shared
     || detail.value.projection?.state === 'unsupported'
@@ -374,5 +415,13 @@ watch(() => [props.visible, props.skill], ([val, skill]) => {
     detail.value = null
     error.value = ''
   }
-})
+}, { immediate: true })
 </script>
+
+<style scoped>
+.target-path, .file-list, .raw-skill { min-width: 0; overflow-wrap: anywhere; }
+.target-path { padding: 8px 0; border-bottom: 1px solid var(--border-primary); }
+.target-path code { display: block; color: var(--text-secondary); }
+.file-list { list-style: none; padding: 0; }
+.raw-skill { white-space: pre-wrap; }
+</style>

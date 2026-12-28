@@ -157,7 +157,10 @@ export const useDashboardStore = defineStore('dashboard', () => {
           channels: mapEnabledPlatforms(data.channels, normalizeChannels),
           proxyStatus: mapEnabledPlatforms(
             data.proxyStatus,
-            value => value && typeof value === 'object' ? value : {}
+            value => {
+              const status = value?.status === 'ok' ? value.data : value
+              return status?.proxy ?? status ?? {}
+            }
           ),
           todayStats: mapEnabledPlatforms(data.todayStats, normalizeStats),
           counts: mapEnabledPlatforms(

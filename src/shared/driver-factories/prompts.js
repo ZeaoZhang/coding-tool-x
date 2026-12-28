@@ -11,10 +11,11 @@ function createPromptDriver({ platform, ...context } = {}) {
   const home = resolvePreferredHomeDir(process.platform, process.env, os.homedir());
   const native = NATIVE_PATHS || {};
   const claudeDir = native.claude?.dir || path.dirname(native.claude?.settings || '') || path.join(home, '.claude');
+  const codexDir = native.codex?.dir || path.join(home, '.codex');
   const paths = {
     claude: native.claude?.prompt || path.join(claudeDir, 'CLAUDE.md'),
-    codex: path.join(home, '.codex', 'AGENTS.md'),
-    gemini: path.join(home, '.gemini', 'GEMINI.md'),
+    codex: path.join(codexDir, 'AGENTS.md'),
+    gemini: path.join(native.gemini?.dir || path.join(home, '.gemini'), 'GEMINI.md'),
     opencode: path.join(native.opencode?.config || path.join(home, '.config', 'opencode'), 'AGENTS.md'),
     omp: native.omp?.prompt || path.join(native.omp?.dir || path.join(home, '.omp', 'agent'), 'AGENTS.md')
   };

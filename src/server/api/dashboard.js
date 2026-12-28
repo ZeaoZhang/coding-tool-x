@@ -5,7 +5,7 @@ const { DEFAULT_ENABLED_CLI_PLATFORMS } = require('../../shared/platforms');
 const { getPlatformContext } = require('../platform-context');
 
 // Services
-const { loadUIConfig } = require('../services/ui-config');
+const { loadUIConfig, displayPreferences } = require('../services/ui-config');
 const { loadFavorites } = require('../services/favorites');
 const { getSnapshot } = require('../services/snapshot-cache');
 const { runDashboardSourceWorker } = require('../services/dashboard-snapshot-worker');
@@ -215,7 +215,7 @@ router.get('/init', async (req, res) => {
   try {
     const config = safeRead('config', () => loadConfig(), {});
     const force = req.query?.fresh === '1' || req.query?.force === '1';
-    const uiConfig = safeRead('uiConfig', () => loadUIConfig(), {});
+    const uiConfig = safeRead('uiConfig', () => displayPreferences(loadUIConfig()), {});
     const favorites = safeRead('favorites', () => loadFavorites(), {});
     const { registry, runtime } = getPlatformContext();
     const sources = resolveEnabledSources(uiConfig, registry);

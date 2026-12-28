@@ -141,7 +141,7 @@ async function parse(descriptor) {
     sessionId,
     projectName,
     projectDisplayName: projectName,
-    projectFullPath: null,
+    projectFullPath: typeof meta?.cwd === 'string' && path.isAbsolute(meta.cwd) ? meta.cwd : null,
     firstMessage: firstUserMsg ? firstUserMsg.content : null,
     gitBranch: meta ? (meta.gitBranch || null) : null,
     provider: null,

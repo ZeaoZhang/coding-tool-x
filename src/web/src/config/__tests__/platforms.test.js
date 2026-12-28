@@ -61,6 +61,11 @@ describe('platform catalog selection', () => {
     expect(resolveEnabledCliPlatforms({ catalog })).toEqual(DEFAULT_ENABLED_CLI_PLATFORMS)
   })
 
+  it('does not offer disabled registry entries even when a shortcut was saved', () => {
+    const disabled = publicPlatform({ enabled: false })
+    expect(resolveEnabledCliPlatforms({ catalog: [disabled], enabledCliPlatforms: [disabled.key] })).toEqual([])
+  })
+
   it('preserves explicit order beyond four entries', () => {
     expect(resolveEnabledCliPlatforms({
       catalog,

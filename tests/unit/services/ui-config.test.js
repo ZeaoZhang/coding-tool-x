@@ -30,7 +30,7 @@ beforeEach(() => {
   delete require.cache[UI_CONFIG_PATH];
   require.cache[PATHS_PATH] = {
     id: PATHS_PATH, filename: PATHS_PATH, loaded: true,
-    exports: { PATHS: { uiConfig: testConfigFile }, ensureStorageDirMigrated: () => {} }
+    exports: { PATHS: { uiConfig: testConfigFile, favorites: path.join(testDir, 'favorites.json') }, ensureStorageDirMigrated: () => {} }
   };
   loadService();
 });
@@ -42,6 +42,29 @@ afterEach(() => {
 });
 
 describe('loadUIConfig', () => {
+  test('new installations open the workbench; existing users keep the monitor until they switch', () => {
+    expect(loadUIConfig().startPage).toBe('workbench');
+    fs.writeFileSync(testConfigFile, JSON.stringify({ enabledCliPlatforms: [] }));
+    loadService();
+    expect(loadUIConfig().startPage).toBe('monitor');
+    updateUIConfig('startPage', 'workbench');
+    loadService();
+    expect(loadUIConfig()).toMatchObject({ startPage: 'workbench', enabledCliPlatforms: [] });
+  });
+
+  test('keeps the monitor for users who have favorites but no saved layout', () => {
+    fs.writeFileSync(path.join(testDir, 'favorites.json'), '{"codex":["old-session"]}');
+    expect(loadUIConfig().startPage).toBe('monitor');
+  });
+
+  test('reloads restored preferences without restarting the daemon', () => {
+    const service = loadService();
+    expect(loadUIConfig().startPage).toBe('workbench');
+    fs.writeFileSync(testConfigFile, JSON.stringify({ startPage: 'monitor' }));
+    service.invalidateUIConfigCache();
+    expect(loadUIConfig().startPage).toBe('monitor');
+  });
+
   test('returns canonical defaults when file does not exist', () => {
     const config = loadUIConfig();
     expect(config.enabledCliPlatforms).toEqual(['claude', 'codex', 'opencode', 'omp']);
@@ -165,6 +188,7 @@ describe('loadUIConfig', () => {
     const config = loadUIConfig();
     expect(config.enabledCliPlatforms).toEqual(['omp', 'claude']);
     expect(JSON.parse(fs.readFileSync(testConfigFile, 'utf8'))).toEqual({
+      startPage: 'monitor',
       theme: 'dark',
       panelVisibility: { showChannels: true, showLogs: true },
       channelBalance: { showRemaining: false },

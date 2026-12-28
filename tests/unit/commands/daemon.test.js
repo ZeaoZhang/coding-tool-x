@@ -1,5 +1,20 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+let logs;
+function managed(pid = 1234) {
+  return {
+    name: 'cc-tool', pid, pm_id: 0,
+    pm2_env: {
+      pm_exec_path: require.resolve('../../../src/index'),
+      args: ['ui', '--daemon'],
+      status: pid ? 'online' : 'stopped',
+      CC_TOOL_PORT: '19999'
+    }
+  };
+}
 const PM2_PATH = require.resolve('pm2');
 const CONFIG_PATH = require.resolve('../../../src/config/loader');
 const PATHS_PATH = require.resolve('../../../src/config/paths');
@@ -25,14 +40,21 @@ function loadModule() {
 
 beforeEach(() => {
   processList = [];
+  logs = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-daemon-'));
 
   pm2Mock = {
     connect: vi.fn((cb) => cb(null)),
     disconnect: vi.fn(),
     list: vi.fn((cb) => cb(null, processList)),
-    stop: vi.fn((name, cb) => cb(null)),
+    stop: vi.fn((id, cb) => {
+      processList = [managed(0)];
+      cb(null);
+    }),
     start: vi.fn((options, cb) => cb(null)),
-    delete: vi.fn((name, cb) => cb(null)),
+    delete: vi.fn((id, cb) => {
+      processList = [];
+      cb(null);
+    }),
     dump: vi.fn((force, cb) => {
       const callback = typeof force === 'function' ? force : cb;
       callback && callback(null);
@@ -50,7 +72,7 @@ beforeEach(() => {
     }
   }));
 
-  findProcessByPort = vi.fn(() => []);
+  findProcessByPort = vi.fn(() => ['1234']);
   killProcessByPort = vi.fn(() => false);
   waitForPortRelease = vi.fn(() => Promise.resolve(true));
   getPortToolIssue = vi.fn(() => null);
@@ -74,7 +96,7 @@ beforeEach(() => {
     loaded: true,
       exports: {
       PATHS: {
-        logs: '/tmp/logs',
+        logs,
         activeChannel: {
           claude: '/tmp/channels/claude.json',
           codex: '/tmp/channels/codex.json',
@@ -91,6 +113,7 @@ beforeEach(() => {
     filename: PORT_HELPER_PATH,
     loaded: true,
     exports: {
+      isPortInUse: vi.fn(async () => false),
       findProcessByPort,
       killProcessByPort,
       waitForPortRelease,
@@ -106,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fs.rmSync(logs, { force: true, recursive: true });
   logSpy.mockRestore();
   errorSpy.mockRestore();
   [
@@ -121,79 +145,153 @@ afterEach(() => {
 
 describe('daemon handleStop', () => {
   test('stops pm2-managed process and dumps state when service is online', async () => {
-    processList = [{ name: 'cc-tool', pid: 1234, pm2_env: { status: 'online' } }];
+    processList = [managed()];
 
     await daemon.handleStop();
 
-    expect(pm2Mock.stop).toHaveBeenCalledWith('cc-tool', expect.any(Function));
-    expect(pm2Mock.delete).toHaveBeenCalledWith('cc-tool', expect.any(Function));
+    expect(pm2Mock.stop).toHaveBeenCalledWith(0, expect.any(Function));
+    expect(pm2Mock.delete).toHaveBeenCalledWith(0, expect.any(Function));
     expect(pm2Mock.dump).toHaveBeenCalledWith(true, expect.any(Function));
     expect(pm2Mock.disconnect).toHaveBeenCalled();
     expect(killProcessByPort).not.toHaveBeenCalled();
   });
 
   test('forces pm2 dump after deleting the last process to clear stale startup state', async () => {
-    processList = [{ name: 'cc-tool', pid: 1234, pm2_env: { status: 'stopped' } }];
+    processList = [managed(0)];
     pm2Mock.dump.mockImplementation((force, cb) => {
       cb(force ? null : new Error('Process list empty, cannot save empty list'));
     });
 
     await daemon.handleStop();
 
-    expect(pm2Mock.delete).toHaveBeenCalledWith('cc-tool', expect.any(Function));
+    expect(pm2Mock.delete).toHaveBeenCalledWith(0, expect.any(Function));
     expect(pm2Mock.dump).toHaveBeenCalledWith(true, expect.any(Function));
     expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('Process list empty'));
   });
 
-  test('does not dump pm2 state when only orphaned ports were cleaned', async () => {
-    const releaseChecks = [false, true, true, true, true, true, true];
-    waitForPortRelease.mockImplementation(() => Promise.resolve(releaseChecks.shift() ?? true));
-    killProcessByPort.mockImplementation((port) => port === 19999);
-
-    await daemon.handleStop();
-
-    expect(pm2Mock.delete).not.toHaveBeenCalled();
-    expect(pm2Mock.dump).not.toHaveBeenCalled();
-    expect(killProcessByPort).toHaveBeenCalledWith(19999);
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Coding-Tool 服务已停止'));
+  test.each([{ records: [] }, { records: [managed(0)] }])('does not take over an occupied port on restart', async ({ records }) => {
+    processList = records;
+    waitForPortRelease.mockResolvedValueOnce(false);
+    await expect(daemon.handleRestart()).rejects.toThrow(/19999.*ctx port/);
+    expect(killProcessByPort).not.toHaveBeenCalled();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+    expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('服务已停止'));
   });
 
-  test('cleans orphaned managed ports even when pm2 process record is already stopped', async () => {
-    processList = [{ name: 'cc-tool', pid: 1234, pm2_env: { status: 'stopped' } }];
-
-    const releaseChecks = [false, true, true, true, true, true, true];
-    waitForPortRelease.mockImplementation(() => Promise.resolve(releaseChecks.shift() ?? true));
-    killProcessByPort.mockImplementation((port) => port === 19999);
-
-    await daemon.handleStop();
-
+  test.each([
+    { name: 'cc-tool', pid: 1234, pm2_env: { status: 'online' } },
+    { ...managed(), pm2_env: { ...managed().pm2_env, pm_exec_path: '/another/src/index.js' } },
+    { ...managed(), pm2_env: { ...managed().pm2_env, args: ['ui'] } },
+    managed(9876)
+  ])('never controls an unverified PM2 process: %j', async (record) => {
+    processList = [record];
+    await expect(daemon.handleRestart()).rejects.toThrow();
     expect(pm2Mock.stop).not.toHaveBeenCalled();
-    expect(pm2Mock.delete).toHaveBeenCalledWith('cc-tool', expect.any(Function));
-    expect(killProcessByPort).toHaveBeenCalledWith(19999);
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Coding-Tool 服务已停止'));
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+    expect(pm2Mock.disconnect).toHaveBeenCalled();
+  });
+
+  test('an application without the instance receipt cannot claim the daemon PID', async () => {
+    const proc = managed();
+    proc.pm2_env.CC_TOOL_INSTANCE_ID = require('crypto').randomUUID();
+    processList = [proc];
+    await expect(daemon.handleStop()).rejects.toThrow();
+    expect(pm2Mock.stop).not.toHaveBeenCalled();
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+  });
+
+  test('a stop without a child cleanup acknowledgement prevents restart', async () => {
+    const proc = managed();
+    const token = require('crypto').randomUUID();
+    proc.pm2_env.CC_TOOL_INSTANCE_ID = token;
+    processList = [proc];
+    fs.writeFileSync(path.join(logs, `daemon-${token}.json`), JSON.stringify({ pid: 1234, state: 'ready' }));
+    await expect(daemon.handleRestart()).rejects.toThrow(/安全退出/);
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+  });
+
+  test('PM2 records with different IDs are never deleted after a status transition', async () => {
+    processList = [managed()];
+    pm2Mock.stop.mockImplementation((id, cb) => {
+      processList = [{ ...managed(0), pm_id: 7 }];
+      cb(null);
+    });
+    await expect(daemon.handleStop()).rejects.toThrow();
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+  });
+
+  test('a conflict during startup does not perform cleanup by name', async () => {
+    pm2Mock.start.mockImplementation((options, cb) => {
+      processList = [{ ...managed(0), pm2_env: { status: 'errored' } }];
+      cb(null);
+    });
+    await expect(daemon.handleStart()).rejects.toThrow();
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+  });
+
+  test('an error deleting a managed PM2 record fails the restart', async () => {
+    processList = [managed()];
+    pm2Mock.delete.mockImplementation((id, cb) => cb(new Error('delete failed')));
+    await expect(daemon.handleRestart()).rejects.toThrow('delete failed');
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+  });
+
+  test('refuses to start over a same-name or duplicate record', async () => {
+    processList = [managed(), managed(2345)];
+    await expect(daemon.handleStart()).rejects.toThrow();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+  });
+
+  test('a failed PM2 stop never falls through to delete or restart', async () => {
+    processList = [managed()];
+    pm2Mock.stop.mockImplementation((id, cb) => cb(new Error('denied')));
+    await expect(daemon.handleRestart()).rejects.toThrow('denied');
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+  });
+
+  test('rechecks the record after stop instead of deleting a replacement', async () => {
+    processList = [managed()];
+    pm2Mock.stop.mockImplementation((id, cb) => {
+      processList = [managed(4567)];
+      cb(null);
+    });
+    await expect(daemon.handleRestart()).rejects.toThrow();
+    expect(pm2Mock.delete).not.toHaveBeenCalled();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
+  });
+
+  test('a failed PM2 dump prevents restart', async () => {
+    processList = [managed()];
+    pm2Mock.dump.mockImplementation((force, cb) => cb(new Error('write failed')));
+    await expect(daemon.handleRestart()).rejects.toThrow('write failed');
+    expect(pm2Mock.disconnect).toHaveBeenCalled();
+    expect(pm2Mock.start).not.toHaveBeenCalled();
   });
 });
 
 describe('daemon restart flow', () => {
   test('restarts by stopping the existing service before starting again', async () => {
-    processList = [{ name: 'cc-tool', pid: 1234, pm2_env: { status: 'online' } }];
-    pm2Mock.stop.mockImplementation((name, cb) => {
-      processList = [];
-      cb(null);
-    });
+    processList = [managed()];
     pm2Mock.start.mockImplementation((options, cb) => {
-      processList = [{ name: 'cc-tool', pid: 5678, pm2_env: { status: 'online' } }];
+      processList = [managed(5678)];
+      const token = options.env.CC_TOOL_INSTANCE_ID;
+      processList[0].pm2_env.CC_TOOL_INSTANCE_ID = token;
+      fs.writeFileSync(path.join(logs, `daemon-${token}.json`), JSON.stringify({ pid: 5678, state: 'ready' }));
+      findProcessByPort.mockReturnValue(['5678']);
       cb(null);
     });
-    findProcessByPort.mockImplementation((port) => (port === 19999 ? ['5678'] : []));
 
     await daemon.handleRestart();
 
-    expect(pm2Mock.stop).toHaveBeenCalledWith('cc-tool', expect.any(Function));
-    expect(pm2Mock.delete).toHaveBeenCalledWith('cc-tool', expect.any(Function));
+    expect(pm2Mock.stop).toHaveBeenCalledWith(0, expect.any(Function));
+    expect(pm2Mock.delete).toHaveBeenCalledWith(0, expect.any(Function));
     expect(pm2Mock.start).toHaveBeenCalledWith(expect.objectContaining({
       name: 'cc-tool',
-      kill_timeout: 5000
+      treekill: false
     }), expect.any(Function));
     expect(pm2Mock.disconnect).toHaveBeenCalled();
   });
@@ -204,7 +302,7 @@ describe('daemon stop helpers', () => {
     expect(daemon._test.buildStartOptions(19999, true, false).args).toContain('--host');
   });
   test('allows PM2 enough time for graceful gateway shutdown', () => {
-    expect(daemon._test.buildStartOptions(19999, false, false).kill_timeout).toBe(5000);
+    expect(daemon._test.buildStartOptions(19999, false, false).kill_timeout).toBeGreaterThanOrEqual(5000);
   });
 
   test('should only send stop to active pm2 states', () => {

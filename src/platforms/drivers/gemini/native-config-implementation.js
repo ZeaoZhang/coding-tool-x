@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { recorded, proxyOperations, stageNative, watchResource } = require('../../../server/services/restore-service');
 const path = require('path');
 const { NATIVE_PATHS } = require('../../../config/paths');
 
@@ -69,12 +70,7 @@ function envToString(env) {
 function writeEnv(env) {
   try {
     const content = envToString(env);
-    fs.writeFileSync(getEnvPath(), content, 'utf8');
-
-    // 设置文件权限为 600 (仅所有者可读写)
-    if (process.platform !== 'win32') {
-      fs.chmodSync(getEnvPath(), 0o600);
-    }
+    stageNative('gemini', getEnvPath(), content, 0o600);
   } catch (err) {
     throw new Error('Failed to write .env: ' + err.message);
   }
@@ -97,7 +93,7 @@ function readSettings() {
 function writeSettings(settings) {
   try {
     const content = JSON.stringify(settings, null, 2);
-    fs.writeFileSync(getSettingsPath(), content, 'utf8');
+    stageNative('gemini', getSettingsPath(), content);
   } catch (err) {
     throw new Error('Failed to write settings.json: ' + err.message);
   }
@@ -112,26 +108,17 @@ function backupSettings() {
 
     // 如果已经有备份，不覆盖
     if (hasBackup()) {
-      console.log('Backup already exists, skipping backup');
       return { success: true, alreadyExists: true };
     }
 
     // 备份 .env
-    const envContent = fs.readFileSync(getEnvPath(), 'utf8');
-    fs.writeFileSync(getEnvBackupPath(), envContent, 'utf8');
-
-    // 设置备份文件权限为 600
-    if (process.platform !== 'win32') {
-      fs.chmodSync(getEnvBackupPath(), 0o600);
-    }
+    stageNative('gemini', getEnvBackupPath(), watchResource('gemini', getEnvPath()).bytes, 0o600);
 
     // 备份 settings.json (如果存在)
     if (settingsExists()) {
-      const settingsContent = fs.readFileSync(getSettingsPath(), 'utf8');
-      fs.writeFileSync(getSettingsBackupPath(), settingsContent, 'utf8');
+      stageNative('gemini', getSettingsBackupPath(), watchResource('gemini', getSettingsPath()).bytes, 0o600);
     }
 
-    console.log('Gemini settings backed up');
     return { success: true, alreadyExists: false };
   } catch (err) {
     throw new Error('Failed to backup settings: ' + err.message);
@@ -160,24 +147,16 @@ function restoreSettings() {
 
     // 恢复 .env
     if (fs.existsSync(getEnvBackupPath())) {
-      const content = fs.readFileSync(getEnvBackupPath(), 'utf8');
-      fs.writeFileSync(getEnvPath(), content, 'utf8');
-      fs.unlinkSync(getEnvBackupPath());
-
-      // 设置文件权限为 600
-      if (process.platform !== 'win32') {
-        fs.chmodSync(getEnvPath(), 0o600);
-      }
+      stageNative('gemini', getEnvPath(), watchResource('gemini', getEnvBackupPath()).bytes, 0o600);
+      stageNative('gemini', getEnvBackupPath(), null);
     }
 
     // 恢复 settings.json
     if (fs.existsSync(getSettingsBackupPath())) {
-      const content = fs.readFileSync(getSettingsBackupPath(), 'utf8');
-      fs.writeFileSync(getSettingsPath(), content, 'utf8');
-      fs.unlinkSync(getSettingsBackupPath());
+      stageNative('gemini', getSettingsPath(), watchResource('gemini', getSettingsBackupPath()).bytes);
+      stageNative('gemini', getSettingsBackupPath(), null);
     }
 
-    console.log('Gemini settings restored from backup');
     return { success: true };
   } catch (err) {
     throw new Error('Failed to restore settings: ' + err.message);
@@ -187,6 +166,8 @@ function restoreSettings() {
 // 设置代理配置
 function setProxyConfig(proxyPort) {
   try {
+    watchResource('gemini', getEnvPath());
+    watchResource('gemini', getSettingsPath());
     // 先备份
     backupSettings();
 
@@ -212,7 +193,6 @@ function setProxyConfig(proxyPort) {
 
     writeSettings(settings);
 
-    console.log(`Gemini settings updated to use proxy on port ${proxyPort}`);
     return { success: true, port: proxyPort };
   } catch (err) {
     throw new Error('Failed to set proxy config: ' + err.message);
@@ -268,10 +248,10 @@ module.exports = {
   writeEnv,
   readSettings,
   writeSettings,
-  backupSettings,
-  restoreSettings,
+  backupSettings: recorded('backup', backupSettings),
+  restoreSettings: recorded('legacy-restore', restoreSettings),
   deleteBackup,
-  setProxyConfig,
+  ...proxyOperations(setProxyConfig),
   isProxyConfig,
   getCurrentProxyPort
 };

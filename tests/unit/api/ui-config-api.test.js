@@ -47,6 +47,8 @@ describe('ui-config API router', () => {
   beforeEach(() => {
     networkAccessStub = { createSameOriginGuard: vi.fn(() => (_req, _res, next) => next()) };
     uiConfigStub = {
+      DEFAULT_UI_CONFIG: require(UI_CONFIG_PATH).DEFAULT_UI_CONFIG,
+      displayPreferences: require(UI_CONFIG_PATH).displayPreferences,
       loadUIConfig: vi.fn(), saveUIConfig: vi.fn(),
       updateUIConfig: vi.fn(), updateNestedUIConfig: vi.fn()
     };
@@ -57,6 +59,60 @@ describe('ui-config API router', () => {
     delete require.cache[API_PATH];
     delete require.cache[UI_CONFIG_PATH];
     delete require.cache[NETWORK_ACCESS_PATH];
+  });
+
+  it('returns only display preferences on reads and edits, preserving local notification settings', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const pathsPath = require.resolve('../../../src/config/paths');
+    const previous = require.cache[pathsPath];
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ui-api-'));
+    const uiConfig = path.join(dir, 'ui-config.json');
+    const local = {
+      remoteNotifications: { providers: [{ token: 'private-token' }] },
+      claudeNotificationDisabledByUser: true
+    };
+    try {
+      require.cache[pathsPath] = { loaded: true, exports: { PATHS: { uiConfig } } };
+      delete require.cache[UI_CONFIG_PATH];
+      uiConfigStub = require(UI_CONFIG_PATH);
+      fs.writeFileSync(uiConfig, JSON.stringify({ startPage: 'workbench', ...local }));
+      const router = loadRouter();
+      const request = (method, route, params = {}, body = {}) => {
+        const res = mockRes();
+        findHandler(router, method, route)(mockReq({ params, body }), res);
+        expect(res.statusCode).toBe(200);
+        expect(res._data.config.startPage).toBe('workbench');
+        expect(JSON.stringify(res._data)).not.toMatch(/private-token|remoteNotifications|claudeNotificationDisabledByUser/);
+        expect(JSON.parse(fs.readFileSync(uiConfig, 'utf8'))).toMatchObject(local);
+        return res._data.config;
+      };
+      const display = request('get', '/');
+      // The notification editor writes the shared file independently of the UI cache.
+      local.remoteNotifications.providers[0].token = 'private-token-rotated';
+      fs.writeFileSync(uiConfig, JSON.stringify({ ...display, ...local }));
+      expect(request('post', '/', {}, { config: { ...display, theme: 'dark', remoteNotifications: null } }).theme).toBe('dark');
+      expect(request('put', '/:key', { key: 'theme' }, { value: 'light' }).theme).toBe('light');
+      expect(request('put', '/:parentKey/:childKey', {
+        parentKey: 'panelVisibility', childKey: 'showLogs'
+      }, { value: false }).panelVisibility.showLogs).toBe(false);
+    } finally {
+      fs.unwatchFile(uiConfig);
+      if (previous) require.cache[pathsPath] = previous;
+      else delete require.cache[pathsPath];
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['/:key', { key: 'claudeNotificationDisabledByUser' }],
+    ['/:parentKey/:childKey', { parentKey: 'remoteNotifications', childKey: 'providers' }]
+  ])('rejects notification edits through PUT %s', (route, params) => {
+    const res = mockRes();
+    findHandler(loadRouter(), 'put', route)(mockReq({ params, body: { value: false } }), res);
+    expect(res.statusCode).toBe(400);
+    expect(uiConfigStub.updateUIConfig).not.toHaveBeenCalled();
+    expect(uiConfigStub.updateNestedUIConfig).not.toHaveBeenCalled();
   });
 
   it('GET / returns config from loadUIConfig', () => {
@@ -121,7 +177,7 @@ describe('ui-config API router', () => {
     uiConfigStub.updateUIConfig.mockImplementation(() => { throw new Error('bad key'); });
     const handler = findHandler(loadRouter(), 'put', '/:key');
     const res = mockRes();
-    handler(mockReq({ params: { key: 'unknown' }, body: { value: 'v' } }), res);
+    handler(mockReq({ params: { key: 'theme' }, body: { value: 'dark' } }), res);
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res._data).toMatchObject({ error: 'bad key' });
   });
@@ -142,7 +198,7 @@ describe('ui-config API router', () => {
     uiConfigStub.updateNestedUIConfig.mockImplementation(() => { throw new Error('nested error'); });
     const handler = findHandler(loadRouter(), 'put', '/:parentKey/:childKey');
     const res = mockRes();
-    handler(mockReq({ params: { parentKey: 'a', childKey: 'b' }, body: { value: 1 } }), res);
+    handler(mockReq({ params: { parentKey: 'panelVisibility', childKey: 'showLogs' }, body: { value: false } }), res);
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res._data).toMatchObject({ error: 'nested error' });
   });

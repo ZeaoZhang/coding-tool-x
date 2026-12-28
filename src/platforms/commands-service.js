@@ -411,7 +411,6 @@ class CommandsService {
 
     this.projectCommandsDir = config.projectCommandsDir;
     this.repoScanner = new CommandsRepoScanner(this.platform, this.userCommandsDir);
-    ensureDir(this.userCommandsDir);
     this._localIndexes = new Map();
     this._localIndexLimit = 32;
   }

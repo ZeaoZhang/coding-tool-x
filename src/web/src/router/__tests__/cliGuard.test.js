@@ -23,29 +23,39 @@ describe('CLI route guard', () => {
     getUIConfig.mockReset()
     getPlatforms.mockResolvedValue([
       { key: 'alpha-cli', label: 'Alpha CLI', capabilities: { projects: true, sessions: true } },
+      { key: 'skill-only', label: 'Skills', capabilities: { skills: true } },
+      { key: 'disabled', enabled: false, capabilities: { projects: true } },
       { key: 'beta-cli', label: 'Beta CLI', capabilities: { projects: true, sessions: true } }
     ])
     getUIConfig.mockResolvedValue({
       success: true,
       config: { enabledCliPlatforms: ['beta-cli'] }
     })
-    if (router.currentRoute.value.name !== 'home') await router.push('/')
+    await router.push('/analytics')
   })
 
-  it('awaits catalog and UI selection before allowing an enabled generic platform', async () => {
+  it('allows a registered platform', async () => {
     await router.push('/cli/beta-cli')
 
     expect(router.currentRoute.value.name).toBe('cli-projects')
     expect(router.currentRoute.value.params.platform).toBe('beta-cli')
     expect(getPlatforms).toHaveBeenCalledTimes(1)
-    expect(getUIConfig).toHaveBeenCalledTimes(1)
   })
 
-  it('redirects disabled and unknown CLI platforms before mounting the page', async () => {
+  it('opens a hidden platform via a saved link without changing the navigation preference', async () => {
     await router.push('/cli/alpha-cli')
-    expect(router.currentRoute.value.name).toBe('home')
+    expect(router.currentRoute.value.name).toBe('cli-projects')
+    expect(router.currentRoute.value.params.platform).toBe('alpha-cli')
+  })
 
-    await router.push('/cli/missing-cli')
-    expect(router.currentRoute.value.name).toBe('home')
+  it.each(['disabled', 'skill-only', 'missing-cli'])('explains unavailable project links for %s', async key => {
+    await router.push(`/cli/${key}`)
+    expect(router.currentRoute.value.name).toBe('unavailable')
+    expect(router.currentRoute.value.params.platform).toBe(key)
+  })
+
+  it('keeps the monitor as the landing page for existing settings without a preference', async () => {
+    await router.push('/')
+    expect(router.currentRoute.value.name).toBe('monitor')
   })
 })

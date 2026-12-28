@@ -107,6 +107,37 @@ afterEach(() => {
 });
 
 describe('codex-channels managed env sync', () => {
+  test('import and channel reads leave user files untouched until explicit sync', () => {
+    service.createChannel('Primary', 'provider-a', 'https://api.example.com/v1', 'secret-a', 'responses', { enabled: true });
+    const profile = path.join(testDir, '.profile');
+    const bashrc = path.join(testDir, '.bashrc');
+    const envd = path.join(testDir, '.config', 'environment.d', 'codex-env.conf');
+    fs.writeFileSync(profile, '# user profile\n');
+
+    delete require.cache[ENV_MANAGER_PATH];
+    const { syncCodexUserEnvironment } = require(ENV_MANAGER_PATH);
+    syncCodexUserEnvironmentMock.mockImplementation((values, options) => syncCodexUserEnvironment(values, {
+      ...options,
+      homeDir: testDir,
+      configDir: path.join(testDir, '.cc-tool'),
+      runtime: 'linux',
+      shellEnv: { SHELL: '/bin/bash' }
+    }));
+    require.cache[ENV_MANAGER_PATH].exports = { syncCodexUserEnvironment: syncCodexUserEnvironmentMock };
+    delete require.cache[MODULE_PATH];
+    const channels = require(MODULE_PATH);
+    channels.getChannels();
+    channels.getEnabledChannels();
+    expect(fs.readFileSync(profile, 'utf8')).toBe('# user profile\n');
+    expect(fs.existsSync(bashrc)).toBe(false);
+    expect(fs.existsSync(envd)).toBe(false);
+
+    channels.syncAllChannelEnvVars();
+    expect(fs.readFileSync(profile, 'utf8')).toContain("export CC_PROXY_KEY='secret-a'");
+    expect(fs.readFileSync(bashrc, 'utf8')).toContain('codex-env.sh');
+    expect(fs.readFileSync(envd, 'utf8')).toContain('CC_PROXY_KEY=secret-a');
+  });
+
   test('applyChannelToSettings defaults Codex channels to API key auth', () => {
     const channel = service.createChannel(
       'Primary',

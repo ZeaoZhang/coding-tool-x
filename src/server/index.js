@@ -5,14 +5,10 @@ const path = require('path');
 const chalk = require('chalk');
 const { loadConfig } = require('../config/loader');
 const { PATHS, ensureStorageDirMigrated } = require('../config/paths');
-const { startWebSocketServer: attachWebSocketServer } = require('./websocket-server');
-const {
-  isPortInUse,
-  killProcessByPort,
-  waitForPortRelease,
-  getPortToolIssue,
-  formatPortToolIssue
-} = require('../utils/port-helper');
+const { startWebSocketServer: attachWebSocketServer, stopWebSocketServer } = require('./websocket-server');
+const { attachServerShutdownHandling, expediteServerShutdown } = require('./services/server-shutdown');
+const { isPortInUse } = require('../utils/port-helper');
+const { unwrapDriverResult } = require('../shared/driver-result');
 const {
   createRemoteMutationGuard,
   isRemoteMutationAllowedByEnv,
@@ -21,37 +17,11 @@ const {
 const { createApiRequestLogger } = require('./services/request-logger');
 const { inspectWebBuildState, ensureWebDistReady } = require('./services/web-build');
 const { ensureHttpsCredentials } = require('./services/https-cert');
-const notificationHooks = require('../platforms/notification-hooks');
+const fs = require('fs');
 
-function getInquirer() {
-  return require('inquirer');
-}
-
-function isInteractivePortConflictMode(options = {}) {
-  if (options.interactive === false) {
-    return false;
-  }
-  if (process.argv.includes('--daemon')) {
-    return false;
-  }
-  return Boolean(process.stdin && process.stdin.isTTY && process.stdout && process.stdout.isTTY);
-}
-
-function printPortConflictHelp(port) {
-  console.log(chalk.yellow('\n[TIP] 解决方案:'));
-  console.log(chalk.gray('   1. 运行 ctx 命令，选择"配置端口"修改端口'));
-  console.log(chalk.gray(`   2. 或手动关闭占用端口 ${port} 的程序\n`));
-}
-
-function printPortToolIssue(issue = getPortToolIssue()) {
-  const lines = formatPortToolIssue(issue);
-  if (lines.length === 0) {
-    return;
-  }
-
-  console.error(chalk.yellow(`\n[TIP] ${lines[0]}`));
-  lines.slice(1).forEach((line) => {
-    console.error(chalk.gray(`   ${line}`));
+function portConflict(port) {
+  return Object.assign(new Error(`端口 ${port} 已被占用，未结束任何进程。请运行 ctx port 更换端口`), {
+    code: 'EADDRINUSE'
   });
 }
 
@@ -63,71 +33,7 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
     port = config.ports?.webUI || 19999;
   }
 
-  // 检查端口是否被占用
-  const portInUse = await isPortInUse(port, host);
-  if (portInUse) {
-    console.log(chalk.yellow(`\n[WARN]  端口 ${port} 已被占用\n`));
-
-    const interactiveMode = isInteractivePortConflictMode(options);
-    let shouldKill = false;
-
-    if (options.forceKillPort === true) {
-      shouldKill = true;
-    } else if (interactiveMode) {
-      // 询问用户是否关闭占用端口的进程
-      const inquirer = getInquirer();
-      const answer = await inquirer.prompt([
-        {
-          type: 'list',
-          name: 'shouldKill',
-          message: '是否关闭占用该端口的进程并启动服务？',
-          choices: [
-            { name: '是，关闭进程并启动', value: true },
-            { name: '否，取消启动', value: false }
-          ],
-          default: 0 // 默认选择"是"
-        }
-      ]);
-      shouldKill = answer.shouldKill;
-    } else {
-      console.error(chalk.red('[ERROR] 当前为非交互模式，无法确认端口清理操作，已取消启动。'));
-      printPortConflictHelp(port);
-      process.exit(1);
-    }
-
-    if (!shouldKill) {
-      console.log(chalk.gray('\n已取消启动'));
-      printPortConflictHelp(port);
-      process.exit(0);
-    }
-
-    // 尝试杀掉占用端口的进程
-    console.log(chalk.cyan('正在关闭占用端口的进程...'));
-    const killed = killProcessByPort(port);
-
-    if (!killed) {
-      const toolIssue = getPortToolIssue();
-      if (toolIssue) {
-        printPortToolIssue(toolIssue);
-      } else {
-        console.error(chalk.red('\n[ERROR] 无法关闭占用端口的进程'));
-      }
-      console.error(chalk.yellow('\n[TIP] 请手动关闭占用端口的程序，或使用其他端口\n'));
-      process.exit(1);
-    }
-
-    // 等待端口释放
-    console.log(chalk.cyan('等待端口释放...'));
-    const released = await waitForPortRelease(port, 3000, host);
-
-    if (!released) {
-      console.error(chalk.red('\n[ERROR] 端口释放超时'));
-      console.error(chalk.yellow('\n[TIP] 请稍后重试，或手动检查端口占用情况\n'));
-      process.exit(1);
-    }
-
-    console.log(chalk.green('[v] 端口已释放\n'));
-  }
+  if (await isPortInUse(port, host)) throw portConflict(port);
 
   const webBuildState = inspectWebBuildState();
   if (webBuildState.needsBuild) {
@@ -178,6 +84,10 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
     message: 'Skill/MCP/project configuration requires same-origin access.'
   }));
 
+  app.use('/api/restore', createSameOriginGuard({ enabled: true }), require('./api/restore'));
+  app.use('/api/discovery', require('./api/discovery'));
+  app.use('/api/hooks', require('./api/hooks'));
+
   const { getPlatformContext } = require('./platform-context');
   const platformContext = getPlatformContext({ dependencies: { config } });
   app.use('/api/platforms', require('./api/platforms')({
@@ -205,11 +115,6 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
   app.use('/api/env', require('./api/env'));
   app.use('/api/skills', require('./api/skills'));
   app.use('/api/project-config', require('./api/project-config'));
-  app.use('/api/hooks', require('./api/hooks'));
-
-  // 初始化 Claude hooks 默认配置（自动开启任务完成通知）
-  notificationHooks.initDefaultHooks();
-  notificationHooks.syncManagedNotificationAssets();
 
   // Claude Code 专有功能 API
   app.use('/api/commands', require('./api/commands'));
@@ -235,7 +140,7 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
 
   // Serve static files in production
   const distPath = path.join(__dirname, '../../dist/web');
-  if (require('fs').existsSync(distPath)) {
+  if (fs.existsSync(distPath)) {
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
@@ -243,16 +148,9 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
   }
 
   // Start server（确保监听成功后才返回，避免命令误报“已启动”）
-  let server;
-  if (useHttps) {
-    const httpsCredentials = ensureHttpsCredentials();
-    server = https.createServer(httpsCredentials, app);
-    server.listen(port, host);
-  } else {
-    server = http.createServer(app);
-    server.listen(port, host);
-  }
-  await new Promise((resolve) => {
+  const server = useHttps ? https.createServer(ensureHttpsCredentials(), app) : http.createServer(app);
+  attachServerShutdownHandling(server);
+  await new Promise((resolve, reject) => {
     const onListening = () => {
       server.off('error', onError);
       resolve();
@@ -260,19 +158,12 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
 
     const onError = (err) => {
       server.off('listening', onListening);
-      if (err.code === 'EADDRINUSE') {
-        console.error(chalk.red(`\n[ERROR] 端口 ${port} 已被占用`));
-        console.error(chalk.yellow('\n[TIP] 解决方案:'));
-        console.error(chalk.gray('   1. 运行 ctx 命令，选择"配置端口"修改端口'));
-        console.error(chalk.gray(`   2. 或关闭占用端口 ${port} 的程序\n`));
-      } else {
-        console.error(chalk.red(`\n[ERROR] 启动服务器失败: ${err.message}\n`));
-      }
-      process.exit(1);
+      reject(err.code === 'EADDRINUSE' ? portConflict(port) : err);
     };
 
     server.once('listening', onListening);
     server.once('error', onError);
+    server.listen(port, host);
   });
 
   console.log(`\n[START] Coding-Tool Web UI running at:`);
@@ -302,100 +193,167 @@ async function startServer(port, host = '127.0.0.1', options = {}) {
       console.log(chalk.yellow('   [LOCK] 已启用 LAN 安全保护：远程写操作默认关闭'));
     }
   }
-  // 自动恢复代理状态
-  autoRestoreProxies({ ...platformContext, config });
-
-  // 延迟执行健康检查，避免阻塞启动
-  setTimeout(() => performStartupHealthCheck(), 2000);
+  // 等待恢复结束，避免信号处理与启动事务交错执行。
+  await autoRestoreProxies({ ...platformContext, config });
 
   return server;
 }
 
-// 自动恢复代理状态
-function autoRestoreProxies({ registry, runtime, config, fsImpl = require('fs') } = {}) {
-  const resolvedRegistry = registry || require('../platforms/runtime').getPlatformRegistry();
-  const resolvedRuntime = runtime || require('../platforms/runtime').getPlatformRuntime();
-  const resolvedConfig = config || loadConfig();
-  const platforms = typeof resolvedRegistry.list === 'function'
-    ? resolvedRegistry.list({ enabledOnly: true })
-    : [];
+function readRecord(file, fsImpl) {
+  if (!fsImpl.lstatSync(file).isFile()) throw new Error('无效的托管记录');
+  return JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+}
 
-  for (const platform of platforms) {
-    const key = platform && platform.key;
-    const markerPath = key && PATHS.activeChannel?.[key];
-    if (!key || !markerPath || !fsImpl.existsSync(markerPath)) continue;
+// OMP 的动态路由由网关密钥、渠道和路由组共同决定。仅有 ctx- 前缀
+// 或 active 文件不能证明可接管整套 models.yml。
+function ownsOmpGateway(marker, port, fsImpl) {
+  const { gateway } = marker;
+  if (marker.version !== 2 || gateway?.host !== '127.0.0.1' || gateway.port !== port ||
+      !gateway.secret || typeof gateway.secret !== 'string') return false;
+  if (fsImpl.existsSync(PATHS.ompGatewaySecret) &&
+      fsImpl.readFileSync(PATHS.ompGatewaySecret, 'utf8').trim() !== gateway.secret) return false;
 
-    let driver;
-    try {
-      driver = resolvedRuntime.getDriver(key, 'proxy');
-    } catch (error) {
-      console.error(chalk.red(`[ERROR] ${platform.label || key} 代理恢复失败: ${error.message}`));
-      continue;
+  const { getEnabledChannels } = require('../platforms/drivers/omp/channels-implementation');
+  const { prepareManagedOmpChannels } = require('../platforms/drivers/omp/gateway-routing');
+  const { isDeepStrictEqual } = require('util');
+  const { readModelsConfig, buildProviderEntry, isManagedProviderId, getManagedProviderId, readOmpSettingsConfig } =
+    require('../platforms/drivers/omp/native-config-implementation');
+  const paths = require('../platforms/drivers/omp/config').getOmpPaths(process.env, { resolveRuntime: false });
+  const visibility = readRecord(paths.managedVisibilityState, fsImpl);
+  const settings = readOmpSettingsConfig(paths.settings);
+  if (visibility.active !== true || visibility.settingsPath !== paths.settings ||
+      !isDeepStrictEqual(visibility.managedEnabledModelsForSettings, settings.enabledModels) ||
+      !isDeepStrictEqual(visibility.applied?.modelRoles, settings.modelRoles) ||
+      !isDeepStrictEqual(visibility.applied?.retryFallbackChains, settings.retry?.fallbackChains)) return false;
+  const channels = getEnabledChannels();
+  if (marker.activeChannelId && !channels.some(channel => channel.id === marker.activeChannelId)) return false;
+  const { managedChannels } = prepareManagedOmpChannels(channels, gateway);
+  const { providers } = readModelsConfig();
+  if (!managedChannels.length || Object.keys(providers).filter(isManagedProviderId).length !== managedChannels.length) return false;
+  return managedChannels.every(channel => {
+    const entry = providers[getManagedProviderId(channel)];
+    return isDeepStrictEqual(entry, buildProviderEntry(channel));
+  });
+}
+
+function ownsProxyTarget(platform, runtime, config, fsImpl) {
+  const { key, portKey, defaultPort } = platform;
+  const port = config.ports?.[portKey] ?? defaultPort;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+  const marker = readRecord(PATHS.activeChannel[key], fsImpl);
+  if (key === 'omp') return ownsOmpGateway(marker, port, fsImpl);
+  if (!marker?.activeChannelId) return false;
+  const { channels } = readRecord(PATHS.channels[key], fsImpl);
+  if (!channels.some(ch => ch.id === marker.activeChannelId && ch.enabled !== false)) return false;
+  const native = runtime.getDriver(key, 'nativeConfig');
+  const base = `http://127.0.0.1:${port}`;
+  switch (key) {
+    case 'claude': {
+      const { env } = native.readSettings();
+      return env?.ANTHROPIC_BASE_URL === base && env.ANTHROPIC_API_KEY === 'PROXY_KEY';
     }
-    if (!driver || typeof driver.restoreOnBoot !== 'function') continue;
-
-    const serviceLabel = platform.proxyLabels?.serviceLabel || `${platform.label || key} 代理服务`;
-    console.log(chalk.cyan(`\n[SYNC] 检测到 ${serviceLabel} 状态文件，正在自动恢复...`));
-    Promise.resolve(driver.restoreOnBoot({ config: resolvedConfig }))
-      .then((result) => {
-        if (!result || result.status === 'ok') {
-          const port = result?.port;
-          const suffix = port
-            ? platform.proxyMode === 'managed'
-              ? `: http://127.0.0.1:${port}`
-              : `，端口: ${port}`
-            : '';
-          const action = platform.proxyMode === 'managed' ? '动态网关已自动恢复' : '代理已自动启动';
-          console.log(chalk.green(`[OK] ${platform.label || key} ${action}${suffix}`));
-          return;
-        }
-        console.error(chalk.red(`[ERROR] ${platform.label || key} 代理恢复失败: ${result.error || result.status}`));
-      })
-      .catch((error) => {
-        console.error(chalk.red(`[ERROR] ${platform.label || key} 代理恢复失败: ${error.message}`));
-      });
+    case 'codex': {
+      const current = native.readConfig();
+      const provider = current.model_providers?.['cc-proxy'];
+      return current.model_provider === 'cc-proxy' && provider?.base_url === `${base}/v1` &&
+        provider.env_key === 'CC_PROXY_KEY';
+    }
+    case 'gemini': {
+      const env = native.readEnv();
+      return env.GOOGLE_GEMINI_BASE_URL === base && env.GEMINI_API_KEY === 'PROXY_KEY' &&
+        native.readSettings()?.security?.auth?.selectedType === 'gemini-api-key';
+    }
+    case 'opencode': {
+      const current = native.readConfig(native.selectConfigPath());
+      const selected = current.model?.split('/')[0];
+      const options = current.provider?.[selected || 'ctx-proxy']?.options;
+      return options?.baseURL === `${base}/v1` && options.apiKey === 'PROXY_KEY';
+    }
+    default:
+      return false;
   }
 }
 
-// 启动时执行健康检查
-async function performStartupHealthCheck() {
-  const { healthCheckAllProjects } = require('../platforms/drivers/claude/health-check');
-  const { getProjects } = require('../platforms/drivers/claude/sessions-implementation');
-
-  try {
-    console.log(chalk.cyan('\n[SEARCH] 正在进行启动健康检查...'));
-
-    // 获取所有项目
-    const config = loadConfig();
-    const projects = await getProjects(config);
-
-    if (projects.length === 0) {
-      console.log(chalk.gray('   未发现项目，跳过健康检查'));
-      return;
+async function autoRestoreProxies({ registry, runtime, config, fsImpl = fs } = {}) {
+  const resolvedRegistry = registry || require('../platforms/runtime').getPlatformRegistry();
+  const resolvedRuntime = runtime || require('../platforms/runtime').getPlatformRuntime();
+  const resolvedConfig = config || loadConfig();
+  for (const platform of resolvedRegistry.list({ enabledOnly: true })) {
+    const key = platform.key;
+    const marker = PATHS.activeChannel?.[key];
+    if (!marker || !fsImpl.existsSync(marker)) continue;
+    const label = platform.label || key;
+    let owned = false;
+    try {
+      owned = ownsProxyTarget(platform, resolvedRuntime, resolvedConfig, fsImpl);
+    } catch {
+      // JSON/YAML 解析异常可能含凭据；只报告无法验证，不打印原文。
     }
-
-    // 检查并创建缺失的目录
-    const healthResult = healthCheckAllProjects(projects);
-
-    if (healthResult.summary.created > 0) {
-      console.log(chalk.green(`   [v] 已为 ${healthResult.summary.created} 个项目创建 .claude/sessions 目录`));
+    if (!owned) {
+      console.warn(chalk.yellow(`[WARN] ${label} 无法验证托管记录与原生指向，跳过自动恢复。请检查 ctx restore --list`));
+      continue;
     }
-
-    if (healthResult.summary.errors > 0) {
-      console.log(chalk.yellow(`   [!] ${healthResult.summary.errors} 个项目检查失败`));
+    try {
+      const driver = resolvedRuntime.getDriver(key, 'proxy');
+      const result = unwrapDriverResult(await driver.restoreOnBoot({ config: resolvedConfig }));
+      const status = unwrapDriverResult(await driver.status());
+      if (result?.success === false || !status?.running || status.port !== (resolvedConfig.ports?.[platform.portKey] ?? platform.defaultPort)) {
+        throw new Error('代理状态与托管配置不符');
+      }
+      console.log(chalk.green(`[OK] ${label} 已恢复，端口: ${status.port}`));
+    } catch (error) {
+      console.error(chalk.red(`[ERROR] ${label} 代理恢复失败: ${error.message}。请检查 ctx port 和 ctx restore --list`));
     }
-
-    if (healthResult.summary.created === 0 && healthResult.summary.errors === 0) {
-      console.log(chalk.green(`   [v] 所有 ${healthResult.summary.healthy} 个项目状态正常`));
-    }
-
-    console.log('');
-  } catch (err) {
-    console.error(chalk.red('   [x] 健康检查失败:'), err.message);
   }
+}
+
+async function stopServer(server) {
+  const closed = new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+  });
+  const timer = expediteServerShutdown(server, { forceAfterMs: 3000 });
+  try {
+    stopWebSocketServer();
+    await closed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 只停止 driver 本进程持有的监听器。其他进程的端口和遗留标记不是运行证据。
+async function stopOwnedProxies({ preserveManagedMode = false } = {}) {
+  const { getPlatformRuntime, getPlatformRegistry } = require('../platforms/runtime');
+  const runtime = getPlatformRuntime();
+  const failures = [];
+  await Promise.all(getPlatformRegistry().list().map(async platform => {
+    const { key } = platform;
+    try {
+      const driver = runtime.getDriver(key, 'proxy');
+      if (typeof driver?.status !== 'function') return;
+      const state = unwrapDriverResult(await driver.status());
+      if (state?.running !== true) return;
+      let preserve = preserveManagedMode;
+      if (key === 'omp' && !preserve) {
+        try {
+          preserve = !ownsProxyTarget(platform, runtime, loadConfig(), fs);
+        } catch {
+          preserve = true;
+        }
+        if (preserve) failures.push('OMP 原生配置已变化，未覆盖。请检查 ctx restore --list');
+      }
+      const result = unwrapDriverResult(await driver.stop({ forceAfterMs: 1500, preserveManagedMode: preserve }));
+      const after = unwrapDriverResult(await driver.status());
+      if (result?.success !== true || after?.running !== false) throw new Error('未确认代理已停止');
+    } catch (error) {
+      failures.push(`${key}: ${error.message}`);
+    }
+  }));
+  if (failures.length) throw new Error(failures.join('；'));
 }
 
 module.exports = {
   startServer,
+  stopServer,
+  stopOwnedProxies,
   _test: { autoRestoreProxies }
 };

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { recordChange, stageNative, watchResource, afterWrite } = require('../../../server/services/restore-service');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const yaml = require('js-yaml');
@@ -29,10 +30,6 @@ function getOmpPaths(env = process.env, options = {}) {
   // to discover a path: OMP_CONFIG_DIR, OMP_PROFILE and OMP_CODING_AGENT_DIR
   // are sufficient to derive it, and a blocked CLI must not block a save.
   return ompConfig.getOmpPaths(env, { ...options, resolveRuntime: false });
-}
-
-function ensureOmpDir(...args) {
-  return ompConfig.ensureOmpDir(...args);
 }
 
 function normalizeProviderId(value = '') {
@@ -147,44 +144,6 @@ function getOwnProperty(object, key) {
 function cloneJson(value) {
   if (value === undefined) return undefined;
   return JSON.parse(JSON.stringify(value));
-}
-
-function captureFileSnapshots(filePaths = []) {
-  return filePaths.map((filePath) => ({
-    filePath,
-    existed: Boolean(filePath && fs.existsSync(filePath)),
-    content: filePath && fs.existsSync(filePath) ? fs.readFileSync(filePath) : null
-  }));
-}
-
-function restoreFileSnapshots(snapshots = []) {
-  snapshots.forEach((snapshot) => {
-    if (!snapshot.filePath) return;
-    if (snapshot.existed) {
-      ensureOmpDir(path.dirname(snapshot.filePath));
-      writeFileAtomic(snapshot.filePath, snapshot.content);
-    } else if (fs.existsSync(snapshot.filePath)) {
-      fs.unlinkSync(snapshot.filePath);
-    }
-  });
-}
-
-function writeFileAtomic(filePath, content) {
-  ensureOmpDir(path.dirname(filePath));
-  const temporaryPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const mode = fs.existsSync(filePath)
-    ? fs.statSync(filePath).mode & 0o777
-    : 0o600;
-  try {
-    fs.writeFileSync(temporaryPath, content, { mode });
-    fs.chmodSync(temporaryPath, mode);
-    fs.renameSync(temporaryPath, filePath);
-  } catch (error) {
-    if (fs.existsSync(temporaryPath)) {
-      fs.unlinkSync(temporaryPath);
-    }
-    throw error;
-  }
 }
 
 function normalizeModels(channel = {}, options = {}) {
@@ -409,13 +368,13 @@ function readModelsConfig(filePath = getOmpPaths().modelsYml) {
 }
 
 function writeModelsConfig(config, filePath = getOmpPaths().modelsYml) {
-  ensureOmpDir(path.dirname(filePath));
+  if (filePath !== getOmpPaths().modelsYml) throw new Error('不支持的 OMP 模型配置路径');
   const doc = yaml.dump(config || { providers: {} }, {
     lineWidth: 120,
     noRefs: true,
     sortKeys: false
   });
-  writeFileAtomic(filePath, doc);
+  stageNative('omp', filePath, doc);
 }
 
 function getOmpSettingsPath(paths = getOmpPaths()) {
@@ -447,13 +406,12 @@ function readOmpSettingsConfig(filePath = getOmpSettingsPath()) {
 }
 
 function writeOmpSettingsConfig(config, filePath = getOmpSettingsPath()) {
-  ensureOmpDir(path.dirname(filePath));
   const doc = yaml.dump(config || {}, {
     lineWidth: 120,
     noRefs: true,
     sortKeys: false
   });
-  writeFileAtomic(filePath, doc);
+  stageNative('omp', filePath, doc);
 }
 
 function getModelsBackupPrefix(filePath) {
@@ -485,7 +443,7 @@ function createModelsBackupIfNeeded(filePath, options = {}) {
     backupPath = path.join(dirPath, `${prefix}${timestamp}-${counter}`);
     counter += 1;
   }
-  fs.copyFileSync(filePath, backupPath);
+  fs.writeFileSync(backupPath, watchResource('omp', filePath).bytes, { mode: 0o600, flag: 'wx', flush: true });
   return backupPath;
 }
 
@@ -513,15 +471,14 @@ function readManagedVisibilityState(paths = getOmpPaths()) {
 
 function writeManagedVisibilityState(state, paths = getOmpPaths()) {
   const filePath = getManagedVisibilityStatePath(paths);
-  ensureOmpDir(path.dirname(filePath));
-  writeFileAtomic(filePath, `${JSON.stringify(state, null, 2)}\n`);
+  stageNative('omp', filePath, `${JSON.stringify(state, null, 2)}\n`, 0o600);
   return filePath;
 }
 
 function removeManagedVisibilityState(paths = getOmpPaths()) {
   const filePath = getManagedVisibilityStatePath(paths);
   if (fs.existsSync(filePath)) {
-    fs.unlinkSync(filePath);
+    stageNative('omp', filePath, null);
     return true;
   }
   return false;
@@ -665,7 +622,7 @@ function getLastManagedOmpSyncResult() {
 function removeLegacyManagedExtension(paths = getOmpPaths()) {
   const target = paths.managedProviderExtension;
   if (target && fs.existsSync(target)) {
-    fs.unlinkSync(target);
+    stageNative('omp', target, null);
   }
 }
 
@@ -1110,9 +1067,7 @@ function removeManagedOmpVisibility(options = {}) {
 
 function writeManagedOmpProviders(channels = [], options = {}) {
   const paths = getOmpPaths();
-  const settingsPath = getOmpSettingsPath(paths);
-  const statePath = getManagedVisibilityStatePath(paths);
-  const snapshots = captureFileSnapshots([paths.modelsYml, settingsPath, statePath]);
+  lastManagedOmpSyncResult = null;
   const buildWarnings = [];
   const orderedChannels = options.activeChannelId
     ? [
@@ -1127,7 +1082,10 @@ function writeManagedOmpProviders(channels = [], options = {}) {
   prepared.unsupportedChannels.forEach((channel) => {
     buildWarnings.push(`OMP channel "${channel.name || channel.id}" was not managed: ${channel.reason}.`);
   });
-  try {
+  return recordChange(options.gateway ? 'proxy' : 'channel', () => {
+    watchResource('omp', paths.modelsYml);
+    watchResource('omp', getOmpSettingsPath(paths));
+    watchResource('omp', getManagedVisibilityStatePath(paths));
     const config = buildManagedModelsConfig(effectiveChannels, readModelsConfig(paths.modelsYml), {
       ...options,
       warnings: buildWarnings
@@ -1135,45 +1093,41 @@ function writeManagedOmpProviders(channels = [], options = {}) {
     const backupPath = createModelsBackupIfNeeded(paths.modelsYml, options);
     writeModelsConfig(config, paths.modelsYml);
     const visibility = syncManagedOmpVisibility(effectiveChannels, config, options);
-    const validation = options.validateWithCli === true
-      ? validateOmpModelsConfig(options)
-      : { skipped: true, reason: 'cli-validation-disabled', warnings: [] };
-    const warnings = [
-      ...buildWarnings,
-      ...(visibility.warnings || []),
-      ...(validation.warnings || [])
-    ];
-    recordManagedOmpSyncResult({
-      path: paths.modelsYml,
-      modelsPath: paths.modelsYml,
-      settingsPath: visibility.settingsPath,
-      statePath: visibility.statePath,
-      backupPath,
-      modelsBackupPath: backupPath,
-      settingsBackupPath: visibility.settingsBackupPath,
-      changed: true,
-      visibilityChanged: visibility.changed,
-      managedEnabledModels: visibility.managedEnabledModels,
-      managedEnabledModelsForSettings: visibility.managedEnabledModelsForSettings,
-      managedDisabledProviders: visibility.managedDisabledProviders,
-      managedDefaultModel: visibility.managedDefaultModel,
-      validation,
-      warnings
+    afterWrite(() => {
+      const validation = options.validateWithCli === true
+        ? validateOmpModelsConfig(options)
+        : { skipped: true, reason: 'cli-validation-disabled', warnings: [] };
+      const warnings = [...buildWarnings, ...(visibility.warnings || []), ...(validation.warnings || [])];
+      recordManagedOmpSyncResult({
+        path: paths.modelsYml,
+        modelsPath: paths.modelsYml,
+        settingsPath: visibility.settingsPath,
+        statePath: visibility.statePath,
+        backupPath,
+        modelsBackupPath: backupPath,
+        settingsBackupPath: visibility.settingsBackupPath,
+        changed: true,
+        visibilityChanged: visibility.changed,
+        managedEnabledModels: visibility.managedEnabledModels,
+        managedEnabledModelsForSettings: visibility.managedEnabledModelsForSettings,
+        managedDisabledProviders: visibility.managedDisabledProviders,
+        managedDefaultModel: visibility.managedDefaultModel,
+        validation,
+        warnings
+      });
     });
     removeLegacyManagedExtension(paths);
     return paths.modelsYml;
-  } catch (error) {
-    restoreFileSnapshots(snapshots);
-    throw error;
-  }
+  }).result;
 }
 
 function removeManagedOmpProviders(options = {}) {
   const paths = getOmpPaths();
-  const settingsPath = getOmpSettingsPath(paths);
-  const statePath = getManagedVisibilityStatePath(paths);
-  const snapshots = captureFileSnapshots([paths.modelsYml, settingsPath, statePath]);
-  try {
+  lastManagedOmpSyncResult = null;
+  recordChange('channel', () => {
+    watchResource('omp', paths.modelsYml);
+    watchResource('omp', getOmpSettingsPath(paths));
+    watchResource('omp', getManagedVisibilityStatePath(paths));
     const config = readModelsConfig(paths.modelsYml);
     const visibility = removeManagedOmpVisibility(options);
     const before = Object.keys(config.providers || {}).length;
@@ -1188,32 +1142,33 @@ function removeManagedOmpProviders(options = {}) {
     if (before !== after) {
       backupPath = createModelsBackupIfNeeded(paths.modelsYml, options);
       writeModelsConfig(config, paths.modelsYml);
-      validation = options.validateWithCli === true
-        ? validateOmpModelsConfig(options)
-        : { skipped: true, reason: 'cli-validation-disabled', warnings: [] };
     }
-    recordManagedOmpSyncResult({
-      path: paths.modelsYml,
-      modelsPath: paths.modelsYml,
-      settingsPath: visibility.settingsPath,
-      statePath: visibility.statePath,
-      backupPath,
-      modelsBackupPath: backupPath,
-      settingsBackupPath: visibility.settingsBackupPath,
-      changed: before !== after,
-      visibilityChanged: visibility.changed,
-      stateRemoved: visibility.stateRemoved,
-      validation,
-      warnings: [
-        ...(visibility.warnings || []),
-        ...(validation.warnings || [])
-      ]
+    afterWrite(() => {
+      if (before !== after) {
+        validation = options.validateWithCli === true
+          ? validateOmpModelsConfig(options)
+          : { skipped: true, reason: 'cli-validation-disabled', warnings: [] };
+      }
+      recordManagedOmpSyncResult({
+        path: paths.modelsYml,
+        modelsPath: paths.modelsYml,
+        settingsPath: visibility.settingsPath,
+        statePath: visibility.statePath,
+        backupPath,
+        modelsBackupPath: backupPath,
+        settingsBackupPath: visibility.settingsBackupPath,
+        changed: before !== after,
+        visibilityChanged: visibility.changed,
+        stateRemoved: visibility.stateRemoved,
+        validation,
+        warnings: [
+          ...(visibility.warnings || []),
+          ...(validation.warnings || [])
+        ]
+      });
     });
     removeLegacyManagedExtension(paths);
-  } catch (error) {
-    restoreFileSnapshots(snapshots);
-    throw error;
-  }
+  });
 }
 
 function isManagedOmpProvidersActive() {

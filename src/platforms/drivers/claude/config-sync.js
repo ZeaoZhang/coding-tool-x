@@ -59,7 +59,6 @@ function ensureDir(dirPath) {
 class ConfigSyncService {
     constructor() {
         this.globalConfigDir = GLOBAL_CONFIG_DIR;
-        ensureDir(this.globalConfigDir);
     }
 
     /**

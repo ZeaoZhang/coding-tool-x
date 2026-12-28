@@ -64,6 +64,10 @@ function resolveInjectedOmpHome(env, commandRunner, homeDir, hasInjectedHomeDir,
 
 function resolveNativeHome(pathResolverId, env, commandRunner, homeDir, hasInjectedHomeDir, hasInjectedCommandRunner) {
   if (pathResolverId === 'declarative') return undefined;
+  if (pathResolverId === 'dsh') {
+    const configured = resolveExistingEnvPath(env.DSH_HOME);
+    return configured ? path.resolve(expandUserHome(configured, homeDir)) : path.join(homeDir, '.dsh');
+  }
   if (pathResolverId === 'omp') {
     const injectedOmpHome = resolveInjectedOmpHome(env, commandRunner, homeDir, hasInjectedHomeDir, hasInjectedCommandRunner);
     if (injectedOmpHome) return injectedOmpHome;

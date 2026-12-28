@@ -17,12 +17,13 @@ const INDEX_INVENTORY_TTL_MS = 30000;
 
 /** @type {number} Maximum time a cold stale-ok read waits for inventory */
 const INDEX_COLD_WAIT_MS = 1500;
-const BUILTIN_SESSION_SOURCES = new Set(['claude', 'codex', 'gemini', 'omp']);
+const BUILTIN_SESSION_SOURCES = new Set(['claude', 'codex', 'gemini', 'omp', 'dsh']);
 const SESSION_PARSER_VERSIONS = Object.freeze({
   claude: 2,
-  codex: 1,
+  codex: 2,
   gemini: 1,
-  omp: 1
+  omp: 1,
+  dsh: 1
 });
 function _parserVersionFor(source) {
   return SESSION_PARSER_VERSIONS[source] || 1;
@@ -36,7 +37,6 @@ function _isUsableRuntime(runtime) {
 // Schema
 // ---------------------------------------------------------------------------
 
-const SCHEMA_VERSION = 1;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS source_state (
@@ -100,43 +100,18 @@ CREATE INDEX IF NOT EXISTS idx_session_message_user_number
   ON session_message(source, session_id, user_message_number, ordinal);
 `;
 
-const FTS_SETUP_SQL = `
-CREATE VIRTUAL TABLE IF NOT EXISTS session_message_fts USING fts5(
-  content,
-  content='session_message',
-  content_rowid='rowid',
-  tokenize='trigram'
-);
-
-CREATE TRIGGER IF NOT EXISTS session_message_fts_insert AFTER INSERT ON session_message BEGIN
-  INSERT INTO session_message_fts(rowid, content) VALUES (new.rowid, new.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS session_message_fts_delete AFTER DELETE ON session_message BEGIN
-  INSERT INTO session_message_fts(session_message_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS session_message_fts_update AFTER UPDATE ON session_message BEGIN
-  INSERT INTO session_message_fts(session_message_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
-  INSERT INTO session_message_fts(rowid, content) VALUES (new.rowid, new.content);
-END;
+// Retire the full-text index while retaining cached messages for the viewer.
+const REMOVE_LEGACY_FTS_SQL = `
+DROP TRIGGER IF EXISTS session_message_fts_insert;
+DROP TRIGGER IF EXISTS session_message_fts_update;
+DROP TRIGGER IF EXISTS session_message_fts_delete;
+DROP TABLE IF EXISTS session_message_fts;
 `;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/**
- * @returns {boolean}
- */
-function _detectFts5(db) {
-  try {
-    const rows = db.prepare('SELECT 1 FROM pragma_compile_options WHERE compile_options = ?').all('ENABLE_FTS5');
-    return rows.length > 0;
-  } catch (_err) {
-    return false;
-  }
-}
 
 /**
  * Normalize page/limit/order defaults matching current route behavior.
@@ -153,14 +128,6 @@ function _normalizePageOpts(options = {}) {
   return { page, limit, order };
 }
 
-/**
- * Double embedded quotes in a string for FTS5 MATCH.
- * @param {string} s
- * @returns {string}
- */
-function _ftsQuote(s) {
-  return '"' + String(s).replace(/"/g, '""') + '"';
-}
 
 function _normalizeTypedSessionsResult(result, defaultOperation = 'resolve-driver') {
   if (!result || typeof result !== 'object') {
@@ -334,7 +301,6 @@ function _adaptRuntimeSessionsDriver(driver) {
  * @param {object} [opts.adapterRegistry] - source → { inventory, parse }
  * @param {object} [opts.runtime] - runtime with getDriver(source, capability)
  * @param {Function} [opts.workerRunner] - (source, indexDbPath) => Promise<void>
- * @param {boolean|null} [opts.ftsEnabledOverride] - override FTS detection for tests
  * @returns {object} index API
  */
 function createSessionHistoryIndex(opts = {}) {
@@ -345,16 +311,14 @@ function createSessionHistoryIndex(opts = {}) {
   const runtimeProvided = !explicitAdapters && process.env.NODE_ENV === 'test' && _isUsableRuntime(opts.runtime);
   const runtime = explicitAdapters ? null : (runtimeProvided ? opts.runtime : platformRuntime.getPlatformRuntime());
   const workerRunner = opts.workerRunner || _defaultWorkerRunner;
-  const ftsEnabled = opts.ftsEnabledOverride !== undefined
-    ? opts.ftsEnabledOverride
-    : null;
-  const shouldUseWorker = process.env.NODE_ENV !== 'test' && process.env.CC_TOOL_SESSION_HISTORY_CHILD !== '1';
+  const shouldUseWorker = process.env.NODE_ENV !== 'test'
+    && process.env.CC_TOOL_SESSION_HISTORY_WORKER !== '1'
+    && process.env.CC_TOOL_SESSION_HISTORY_CHILD !== '1';
   let _db = null;
   /** @type {Map<string, {size: number, mtimeMs: number, checkedAt: number, filePath: string}>} */
   const fileVersions = new Map();
   const fileChecks = new Map();
   const sourceFreshness = new Map();
-  let _ftsAvailable = null;
   /** @type {Map<string, Promise<void>>} */
   const _inflight = new Map();
 
@@ -362,13 +326,8 @@ function createSessionHistoryIndex(opts = {}) {
     if (_db) return _db;
     _db = openDatabase(dbPath);
     _initSchema(_db);
-    if (ftsEnabled !== null) {
-      _ftsAvailable = ftsEnabled;
-    } else if (_ftsAvailable === null) {
-      _ftsAvailable = _detectFts5(_db);
-    }
-    if (_ftsAvailable && ftsEnabled !== false) {
-      _initFts(_db);
+    if (_db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'session_message_fts'").get()) {
+      _db.exec(REMOVE_LEGACY_FTS_SQL);
     }
     return _db;
   }
@@ -417,13 +376,6 @@ function createSessionHistoryIndex(opts = {}) {
     }
   }
 
-  function _initFts(db) {
-    try {
-      db.exec(FTS_SETUP_SQL);
-    } catch (_err) {
-      _ftsAvailable = false;
-    }
-  }
 
   /**
    * @param {string} source
@@ -812,6 +764,7 @@ function createSessionHistoryIndex(opts = {}) {
         size: r.size,
         mtime: r.mtime_ms,
         firstMessage: r.first_message,
+        ...(extra.title ? { title: extra.title } : {}),
         gitBranch: r.git_branch,
         provider: r.provider,
         model: r.model,
@@ -839,8 +792,8 @@ function createSessionHistoryIndex(opts = {}) {
     await _ensureSessionCurrent(source, sessionId);
     const db = _getDb();
     const row = db.prepare(
-      'SELECT session_id, mtime_ms, size, file_path FROM session_file WHERE source = ? AND session_id = ?'
-    ).get(source, sessionId);
+      'SELECT session_id, mtime_ms, size, file_path FROM session_file WHERE source = ? AND session_id = ? AND (? IS NULL OR project_name = ?)'
+    ).get(source, sessionId, options.projectName ?? null, options.projectName ?? null);
     if (!row) return null;
 
     return {
@@ -860,17 +813,23 @@ function createSessionHistoryIndex(opts = {}) {
   async function getSessionOutline(source, sessionId, options = {}) {
     await _ensureSessionCurrent(source, sessionId);
     const db = _getDb();
+    const projectName = options.projectName ?? null;
 
     const rows = db.prepare(`
       SELECT user_message_number, content, timestamp
       FROM session_message
       WHERE source = ? AND session_id = ? AND user_message_number IS NOT NULL
+      AND (? IS NULL OR EXISTS (
+        SELECT 1 FROM session_file sf WHERE sf.source = ? AND sf.session_id = ? AND sf.project_name = ?
+      ))
       ORDER BY ordinal ASC
-    `).all(source, sessionId);
+    `).all(source, sessionId, projectName, source, sessionId, projectName);
 
     if (rows.length === 0) {
       // Check session exists at all
-      const sf = db.prepare('SELECT 1 FROM session_file WHERE source = ? AND session_id = ?').get(source, sessionId);
+      const sf = db.prepare(
+        'SELECT 1 FROM session_file WHERE source = ? AND session_id = ? AND (? IS NULL OR project_name = ?)'
+      ).get(source, sessionId, projectName, projectName);
       if (!sf) return null;
       return { sessionId, items: [] };
     }
@@ -897,7 +856,9 @@ function createSessionHistoryIndex(opts = {}) {
     const { page, limit, order } = _normalizePageOpts(options);
 
     // Check session exists
-    const sf = db.prepare('SELECT * FROM session_file WHERE source = ? AND session_id = ?').get(source, sessionId);
+    const sf = db.prepare(
+      'SELECT * FROM session_file WHERE source = ? AND session_id = ? AND (? IS NULL OR project_name = ?)'
+    ).get(source, sessionId, options.projectName ?? null, options.projectName ?? null);
     if (!sf) return null;
 
     const total = Number(sf.message_count);
@@ -940,6 +901,28 @@ function createSessionHistoryIndex(opts = {}) {
     };
   }
 
+  async function getUsageGroups(source, { start, end, force } = {}) {
+    await ensureSourceIndexed(source, { force, consistency: 'complete' });
+    // DSH records usage per completed assistant step. Filter on the timestamp
+    // of that step so a session crossing midnight contributes to both days.
+    const rows = _getDb().prepare(`
+      SELECT model, provider, COUNT(*) AS requests, MAX(timestamp) AS lastUsed,
+             SUM(json_extract(extra_json, '$.usage.input')) AS input,
+             SUM(json_extract(extra_json, '$.usage.output')) AS output,
+             SUM(json_extract(extra_json, '$.usage.cached')) AS cached,
+             SUM(json_extract(extra_json, '$.usage.cacheWrite')) AS cacheWrite,
+             SUM(json_extract(extra_json, '$.usage.reasoning')) AS reasoning,
+             SUM(json_extract(extra_json, '$.usage.total')) AS total
+      FROM session_message
+      WHERE source = ? AND role = 'assistant' AND json_type(extra_json, '$.usage') = 'object'
+      ${start === undefined ? '' : 'AND timestamp >= ? AND timestamp < ?'}
+      GROUP BY model, provider
+    `).all(...(start === undefined ? [source] : [source, start, end]));
+    return rows.map(({ model, provider, requests, lastUsed, ...tokens }) => (
+      { model, provider, requests, lastUsed, tokens }
+    ));
+  }
+
   /**
    * @param {string} source
    * @param {number} [limit=5]
@@ -955,7 +938,7 @@ function createSessionHistoryIndex(opts = {}) {
     const db = _getDb();
 
     const rows = db.prepare(`
-      SELECT * FROM session_file
+      SELECT *, CASE WHEN json_valid(extra_json) THEN json_extract(extra_json, '$.title') END AS title FROM session_file
       WHERE source = ?
       ORDER BY updated_at DESC
       LIMIT ?
@@ -967,6 +950,7 @@ function createSessionHistoryIndex(opts = {}) {
       size: r.size,
       mtime: r.mtime_ms,
       firstMessage: r.first_message,
+      ...(r.title ? { title: r.title } : {}),
       gitBranch: r.git_branch,
       provider: r.provider,
       model: r.model,
@@ -996,40 +980,12 @@ function createSessionHistoryIndex(opts = {}) {
     const contextLength = options.contextLength || 35;
     const projectName = options.projectName || null;
 
-    // Build candidate query
-    let candidates;
-    if (_ftsAvailable) {
-      // FTS5 trigram search for needles >= 3 chars
-      const needle = String(keyword);
-      if ([...needle].length >= 3) {
-        const ftsRows = db.prepare(`
-          SELECT sm.source, sm.session_id, sm.ordinal, sm.content, sm.role, sm.type, sm.timestamp,
-                 sf.project_name, sf.project_display_name, sf.project_full_path,
-                 sf.file_path, sf.first_message, sf.updated_at
-          FROM session_message_fts fts
-          JOIN session_message sm ON sm.rowid = fts.rowid
-          JOIN session_file sf ON sf.source = sm.source AND sf.session_id = sm.session_id
-          WHERE sm.source = ? AND session_message_fts MATCH ?
-          ${projectName ? 'AND sf.project_name = ?' : ''}
-          ORDER BY sf.updated_at DESC, sm.ordinal ASC, sm.rowid ASC
-          LIMIT 500
-        `);
-        const params = [source, _ftsQuote(needle)];
-        if (projectName) params.push(projectName);
-        candidates = ftsRows.all(...params);
-      } else {
-        // Short needle: scan all messages for this source
-        candidates = _scanMessagesRelational(db, source, keyword, projectName);
-      }
-    } else {
-      candidates = _scanMessagesRelational(db, source, keyword, projectName);
-    }
+    const candidates = _scanMessagesRelational(db, source, keyword, projectName);
 
     if (candidates.length === 0) return [];
 
     // Final matching with JS toLowerCase/indexOf (preserves CJK, Unicode case)
     const lowerKeyword = String(keyword).toLocaleLowerCase();
-    const matched = [];
     const matchMap = new Map(); // sessionId → { session, matches[] }
 
     for (const c of candidates) {
@@ -1055,6 +1011,7 @@ function createSessionHistoryIndex(opts = {}) {
             project_full_path: c.project_full_path,
             file_path: c.file_path,
             first_message: c.first_message,
+            title: c.title,
             updated_at: c.updated_at
           },
           matchCount: 0,
@@ -1085,6 +1042,7 @@ function createSessionHistoryIndex(opts = {}) {
         projectFullPath: entry.session.project_full_path,
         filePath: entry.session.file_path,
         firstMessage: entry.session.first_message,
+        ...(entry.session.title ? { title: entry.session.title } : {}),
         updatedAt: entry.session.updated_at,
         matchCount: entry.matchCount,
         source: entry.session.source,
@@ -1109,49 +1067,50 @@ function createSessionHistoryIndex(opts = {}) {
 
   function _scanMessagesRelational(db, source, keyword, projectName = null) {
     const useSqlMatch = /^[\x00-\x7F]*$/.test(String(keyword));
+    const hanOnly = /^\p{Script=Han}+$/u.test(keyword);
+    const sqlMatch = useSqlMatch || hanOnly;
+    const predicate = hanOnly ? 'instr(sm.content, ?)' : 'instr(lower(sm.content), lower(?))';
+    const order = 'ORDER BY sf.updated_at DESC, sm.ordinal ASC, sm.rowid ASC';
+    const scope = `WHERE sf.source = ? AND sm.role IN ('user', 'human')
+      ${sqlMatch ? `AND ${predicate} > 0` : ''}
+      ${projectName ? 'AND sf.project_name = ?' : ''}`;
     const select = `
       SELECT sm.source, sm.session_id, sm.ordinal, sm.content, sm.role, sm.type, sm.timestamp,
              sf.project_name, sf.project_display_name, sf.project_full_path,
-             sf.file_path, sf.first_message, sf.updated_at
+             sf.file_path, sf.first_message, sf.updated_at,
+             CASE WHEN json_valid(sf.extra_json) THEN json_extract(sf.extra_json, '$.title') END AS title
       FROM session_message sm
       JOIN session_file sf ON sf.source = sm.source AND sf.session_id = sm.session_id
-      WHERE sm.source = ?
-      ${projectName ? 'AND sf.project_name = ?' : ''}
-      ORDER BY sf.updated_at DESC, sm.ordinal ASC, sm.rowid ASC
+      ${sqlMatch ? 'WHERE sm.rowid IN (SELECT id FROM hits)' : scope}
+      ${order}
     `;
 
-    if (useSqlMatch) {
-      const sql = `${select.replace('WHERE sm.source = ?', 'WHERE sm.source = ? AND instr(lower(sm.content), lower(?)) > 0')}\nLIMIT 500`;
+    // Keep the top-N sort narrow. Drive it by session, then fetch titles
+    // and previews only for hits. Han-only terms need no case folding.
+    if (sqlMatch) {
+      const sql = `WITH hits AS MATERIALIZED (
+        SELECT sm.rowid AS id FROM session_file sf
+        CROSS JOIN session_message sm ON sm.source = sf.source AND sm.session_id = sf.session_id
+        ${scope}
+        ${order}
+        LIMIT 500
+      ) ${select}`;
       const params = [source, keyword];
       if (projectName) params.push(projectName);
       return db.prepare(sql).all(...params);
     }
 
-    // SQLite's lower() is ASCII-oriented. Page the broad joined query and
-    // apply the same locale-aware JavaScript matcher used by searchSessions,
-    // collecting at most the 500 matching candidates (not 500 raw rows).
+    // SQLite lower() only folds ASCII. Stream one ordered result instead of
+    // sorting the same rows again for each page. Breaking closes the iterator.
     const candidates = [];
-    const pageSize = 500;
-    let offset = 0;
-    while (candidates.length < pageSize) {
-      const params = [source];
-      if (projectName) params.push(projectName);
-      params.push(pageSize, offset);
-      const batch = db.prepare(`${select}\nLIMIT ? OFFSET ?`).all(...params);
-      if (batch.length === 0) break;
-      for (const row of batch) {
-        if (_containsLocaleMatch(row.content, keyword)) candidates.push(row);
-        if (candidates.length >= pageSize) break;
-      }
-      if (batch.length < pageSize) break;
-      offset += batch.length;
+    const lowerKeyword = String(keyword).toLocaleLowerCase();
+    const params = projectName ? [source, projectName] : [source];
+    for (const row of db.prepare(select).iterate(...params)) {
+      if (!String(row.content || '').toLocaleLowerCase().includes(lowerKeyword)) continue;
+      candidates.push(row);
+      if (candidates.length === 500) break;
     }
     return candidates;
-  }
-
-  function _containsLocaleMatch(content, keyword) {
-    const lowerKeyword = String(keyword).toLocaleLowerCase();
-    return String(content || '').toLocaleLowerCase().indexOf(lowerKeyword) !== -1;
   }
 
   function _extractContext(content, position, contextLength, keywordLength) {
@@ -1286,6 +1245,7 @@ function createSessionHistoryIndex(opts = {}) {
     getSessionStatus,
     getSessionOutline,
     getMessagePage,
+    getUsageGroups,
     getRecentSessions,
     searchSessions,
     invalidateSource,
@@ -1339,6 +1299,10 @@ async function getMessagePage(source, sessionId, options) {
   return _getDefaultIndex().getMessagePage(source, sessionId, options);
 }
 
+async function getUsageGroups(source, options) {
+  return _getDefaultIndex().getUsageGroups(source, options);
+}
+
 async function getRecentSessions(source, limit, options) {
   return _getDefaultIndex().getRecentSessions(source, limit, options);
 }
@@ -1377,6 +1341,7 @@ module.exports = {
   getSessionStatus,
   getSessionOutline,
   getMessagePage,
+  getUsageGroups,
   getRecentSessions,
   searchSessions,
   invalidateSource,

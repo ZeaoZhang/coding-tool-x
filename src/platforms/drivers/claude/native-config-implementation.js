@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { recorded, proxyOperations, stageNative, watchResource } = require('../../../server/services/restore-service');
 const { NATIVE_PATHS } = require('../../../config/paths');
 const { isWindowsLikePlatform } = require('../../../utils/home-dir');
 
@@ -43,7 +44,7 @@ function readSettings() {
 function writeSettings(settings) {
   try {
     const content = JSON.stringify(settings, null, 2);
-    fs.writeFileSync(getSettingsPath(), content, 'utf8');
+    stageNative('claude', getSettingsPath(), content);
   } catch (err) {
     throw new Error('Failed to write settings.json: ' + err.message);
   }
@@ -58,14 +59,12 @@ function backupSettings() {
 
     // 如果已经有备份，不覆盖
     if (hasBackup()) {
-      console.log('Backup already exists, skipping backup');
       return { success: true, alreadyExists: true };
     }
 
-    const content = fs.readFileSync(getSettingsPath(), 'utf8');
-    fs.writeFileSync(getBackupPath(), content, 'utf8');
+    const { bytes } = watchResource('claude', getSettingsPath());
+    stageNative('claude', getBackupPath(), bytes, 0o600);
 
-    console.log('[OK] Settings backed up to:', getBackupPath());
     return { success: true, alreadyExists: false };
   } catch (err) {
     throw new Error('Failed to backup settings: ' + err.message);
@@ -79,13 +78,10 @@ function restoreSettings() {
       throw new Error('No backup found');
     }
 
-    const content = fs.readFileSync(getBackupPath(), 'utf8');
-    fs.writeFileSync(getSettingsPath(), content, 'utf8');
+    const { bytes } = watchResource('claude', getBackupPath());
+    stageNative('claude', getSettingsPath(), bytes);
+    stageNative('claude', getBackupPath(), null);
 
-    // 删除备份文件
-    fs.unlinkSync(getBackupPath());
-
-    console.log('[OK] Settings restored from backup');
     return { success: true };
   } catch (err) {
     throw new Error('Failed to restore settings: ' + err.message);
@@ -107,6 +103,7 @@ function deleteBackup() {
 // 设置代理配置
 function setProxyConfig(proxyPort) {
   try {
+    watchResource('claude', getSettingsPath());
     // 先备份
     backupSettings();
 
@@ -126,7 +123,6 @@ function setProxyConfig(proxyPort) {
     // 写入
     writeSettings(settings);
 
-    console.log(`[OK] Settings updated to use proxy on port ${proxyPort}`);
     return { success: true, port: proxyPort };
   } catch (err) {
     throw new Error('Failed to set proxy config: ' + err.message);
@@ -174,10 +170,10 @@ module.exports = {
   hasBackup,
   readSettings,
   writeSettings,
-  backupSettings,
-  restoreSettings,
+  backupSettings: recorded('backup', backupSettings),
+  restoreSettings: recorded('legacy-restore', restoreSettings),
   deleteBackup,
-  setProxyConfig,
+  ...proxyOperations(setProxyConfig),
   isProxyConfig,
   getCurrentProxyPort
 };

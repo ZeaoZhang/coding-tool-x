@@ -50,6 +50,10 @@ function isSameOriginRequest(req) {
   }
 }
 
+// Only these built-in reads use POST (to avoid putting queries in URLs).
+// The launch handler returns a copyable command; it never runs a terminal.
+const sessionReadPath = /^\/(?:(?:codex|gemini|omp|opencode|dsh|platforms\/dsh)\/)?sessions\/(?:search\/global|[^/]+\/search|[^/]+\/[^/]+\/launch)$/;
+
 function createRemoteMutationGuard(options = {}) {
   const enabled = options.enabled === true;
   const allowRemoteMutation = options.allowRemoteMutation === true;
@@ -63,6 +67,9 @@ function createRemoteMutationGuard(options = {}) {
       return next();
     }
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      return next();
+    }
+    if (req.method === 'POST' && req.headers?.origin && isSameOriginRequest(req) && sessionReadPath.test(req.path)) {
       return next();
     }
     return res.status(403).json({

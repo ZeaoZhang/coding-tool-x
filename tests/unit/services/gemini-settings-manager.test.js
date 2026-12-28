@@ -14,15 +14,10 @@ let settingsPath;
 let settingsBackupPath;
 let manager;
 
-function expectChmodPaths(chmodSpy, paths) {
-  if (process.platform === 'win32') {
-    expect(chmodSpy).not.toHaveBeenCalled();
-    return;
+function expectPrivate(...files) {
+  if (process.platform !== 'win32') {
+    for (const file of files) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   }
-
-  paths.forEach(filePath => {
-    expect(chmodSpy).toHaveBeenCalledWith(filePath, 0o600);
-  });
 }
 
 beforeEach(() => {
@@ -38,6 +33,7 @@ beforeEach(() => {
     filename: PATHS_PATH,
     loaded: true,
     exports: {
+      PATHS: { storage: path.join(testDir, 'storage') },
       NATIVE_PATHS: {
         gemini: {
           env: envPath,
@@ -67,7 +63,6 @@ describe('gemini-settings-manager env/settings IO', () => {
       'GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:4567'
     ].join('\n'), 'utf8');
 
-    const chmodSpy = vi.spyOn(fs, 'chmodSync').mockImplementation(() => {});
 
     expect(manager.readEnv()).toEqual({
       GEMINI_API_KEY: 'test-key',
@@ -90,7 +85,7 @@ describe('gemini-settings-manager env/settings IO', () => {
         auth: { selectedType: 'gemini-api-key' }
       }
     });
-    expectChmodPaths(chmodSpy, [envPath]);
+    expectPrivate(envPath);
   });
 });
 
@@ -102,8 +97,8 @@ describe('gemini-settings-manager backup and restore', () => {
       security: { auth: { selectedType: 'oauth-personal' } }
     }, null, 2), 'utf8');
 
-    const chmodSpy = vi.spyOn(fs, 'chmodSync').mockImplementation(() => {});
     const backup = manager.backupSettings();
+    expectPrivate(envBackupPath, settingsBackupPath);
     fs.writeFileSync(envPath, 'GEMINI_API_KEY=proxy-key\n', 'utf8');
     fs.writeFileSync(settingsPath, JSON.stringify({
       security: { auth: { selectedType: 'gemini-api-key' } }
@@ -117,7 +112,7 @@ describe('gemini-settings-manager backup and restore', () => {
     expect(manager.readSettings()).toEqual({
       security: { auth: { selectedType: 'oauth-personal' } }
     });
-    expectChmodPaths(chmodSpy, [envBackupPath, envPath]);
+    expectPrivate(envPath);
     expect(fs.existsSync(envBackupPath)).toBe(false);
     expect(fs.existsSync(settingsBackupPath)).toBe(false);
   });
@@ -128,7 +123,6 @@ describe('gemini-settings-manager proxy config', () => {
     fs.mkdirSync(path.dirname(envPath), { recursive: true });
     fs.writeFileSync(envPath, 'CUSTOM=value\nGEMINI_MODEL=gemini-1.5-pro\n', 'utf8');
 
-    const chmodSpy = vi.spyOn(fs, 'chmodSync').mockImplementation(() => {});
     const result = manager.setProxyConfig(9876);
 
     expect(result).toEqual({ success: true, port: 9876 });
@@ -143,7 +137,7 @@ describe('gemini-settings-manager proxy config', () => {
         auth: { selectedType: 'gemini-api-key' }
       }
     });
-    expectChmodPaths(chmodSpy, [envBackupPath, envPath]);
+    expectPrivate(envBackupPath, envPath);
   });
 
   test('detects proxy config, extracts the current proxy port, and deletes backups', () => {

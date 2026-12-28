@@ -602,7 +602,6 @@ class AgentsService {
     }
     this.projectAgentsDir = config.projectAgentsDir;
     this.repoScanner = new AgentsRepoScanner(this.platform, this.userAgentsDir);
-    ensureDir(this.userAgentsDir);
     this._localIndexes = new Map();
     this._localIndexLimit = 32;
   }

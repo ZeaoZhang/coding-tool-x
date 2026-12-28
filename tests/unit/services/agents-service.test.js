@@ -146,6 +146,8 @@ describe('AgentsService local file management', () => {
     const projectPath = path.join(testDir, 'project-a');
     fs.mkdirSync(projectPath, { recursive: true });
     const service = new AgentsService('claude');
+    expect(service.listAgents().agents).toEqual([]);
+    expect(fs.existsSync(service.userAgentsDir)).toBe(false);
 
     const userAgent = service.createAgent({
       fileName: 'reviewer',

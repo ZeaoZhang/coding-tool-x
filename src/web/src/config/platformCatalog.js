@@ -27,7 +27,7 @@ function normalizedKey(value) {
  */
 export function resolveEnabledCliPlatforms({ catalog, enabledCliPlatforms } = {}) {
   const available = normalizedCatalog(catalog)
-  const availableKeys = new Set(available.map(platform => platform.key))
+  const availableKeys = new Set(available.filter(platform => platform.enabled).map(platform => platform.key))
   const requested = Array.isArray(enabledCliPlatforms)
     ? enabledCliPlatforms
     : DEFAULT_ENABLED_CLI_PLATFORMS

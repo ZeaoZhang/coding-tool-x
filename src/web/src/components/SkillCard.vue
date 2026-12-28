@@ -10,6 +10,9 @@
           <div class="asset-tags">
             <n-tag v-if="skill.enabled" type="success" size="tiny" :bordered="false">已启用</n-tag>
             <n-tag v-else type="default" size="tiny" :bordered="false">已关闭</n-tag>
+            <n-tag v-if="panelScope === 'project'" size="tiny" :bordered="false">
+              {{ skill.sourceScope === 'project' ? '当前项目' : '继承自用户级' }}
+            </n-tag>
             <n-tag v-if="skill.cached" type="info" size="tiny" :bordered="false">已缓存</n-tag>
             <n-tag v-if="skill.protected" type="default" size="tiny" :bordered="false">受保护</n-tag>
             <n-tag v-if="skill.projection?.state === 'unsupported'" type="warning" size="tiny" :bordered="false">不支持投影</n-tag>
@@ -18,6 +21,9 @@
         </div>
       </div>
       <div class="asset-description" v-if="skill.description">{{ truncate(skill.description, 120) }}</div>
+      <div v-for="item in skill.shadowedSources" :key="item.sourcePath" class="asset-description shadow-source">
+        已覆盖：{{ item.sourceScope === 'project' ? '项目级' : '用户级' }} · {{ item.sourcePath || item.sourceProvider }}
+      </div>
       <div class="asset-meta">
         <span class="asset-meta-item mono">{{ skill.directory }}</span>
         <span v-if="getSkillSourceLocation(skill)" class="asset-meta-item source-item" :title="getSkillSourceLocation(skill)">
@@ -37,7 +43,7 @@
       <n-switch
         :value="skill.enabled"
         :loading="toggling"
-        :disabled="skill.protected || skill.readonly || skill.managed === false || !skill.cached || skill.projection?.state === 'unsupported' || (panelScope === 'project' && skill.sourceScope !== 'project')"
+        :disabled="skill.protected || skill.readonly || skill.managed === false || !skill.cached || ['unsupported', 'conflict', 'native', 'error'].includes(skill.projection?.state) || (panelScope === 'project' && skill.sourceScope !== 'project')"
         :aria-label="`${skill.name} 开关`"
         @update:value="$emit('toggle', skill, $event)"
       />
@@ -68,6 +74,7 @@ function truncate(text, len) {
 </script>
 
 <style scoped>
+.shadow-source { overflow-wrap: anywhere; }
 .source-item {
   max-width: 100%;
 }

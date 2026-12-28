@@ -1,5 +1,7 @@
 'use strict';
 
+const { readSessionOperation } = require('./session-reads');
+
 function resultFor(context, status, data, error, cause) {
   const result = {
     status,
@@ -33,13 +35,8 @@ function argsFor(capability, operation, context) {
   }
   if (capability === 'sessions') {
     const projectName = params.projectName;
-    if (operation === 'recent') return withConfig([Number(context.query?.limit) || undefined, options]);
-    if (operation === 'searchAcrossProjects') return withConfig([context.query?.q || context.query?.query || '', Number(context.query?.limit) || undefined, options]);
-    if (operation === 'listSessions') return withConfig([projectName, options]);
-    if (operation === 'search') {
-      return withConfig([projectName, context.query?.q || context.query?.query || '', Number(context.query?.context) || 15, options]);
-    }
-    if (['status', 'outline', 'messages', 'delete', 'fork', 'launch'].includes(operation)) {
+    if (operation === 'listSessions') return [projectName, options];
+    if (['delete', 'fork'].includes(operation)) {
       return [params.sessionId, context.body || options];
     }
     if (operation === 'batchDelete') return withConfig([projectName, context.body?.sessionIds || context.body?.ids || [], options]);
@@ -98,7 +95,7 @@ function createApiOperationsDriver({ platform, runtime, manifest, config, sessio
       : { ...(value && typeof value === 'object' ? value : {}) };
     if (isProjectList && !Array.isArray(payload.projects)) payload.projects = [];
     if (isSessionList && !Array.isArray(payload.sessions)) payload.sessions = [];
-    if (!payload.meta && typeof sessionHistoryIndex?.getSourceIndexMeta === 'function') {
+    if (platform !== 'opencode' && !payload.meta && typeof sessionHistoryIndex?.getSourceIndexMeta === 'function') {
       payload.meta = sessionHistoryIndex.getSourceIndexMeta(platform);
     }
     if (isProjectList && !Object.prototype.hasOwnProperty.call(payload, 'currentProject')) {
@@ -117,17 +114,10 @@ function createApiOperationsDriver({ platform, runtime, manifest, config, sessio
         if (typeof handler === 'function') {
           return resultFor(requestContext, 'ok', await handler(requestContext, { config, runtime, sessionHistoryIndex }));
         }
-        if (capability === 'sessions' && sessionHistoryIndex) {
-          const index = sessionHistoryIndex;
-          const sessionId = requestContext.params?.sessionId;
-          const indexCall = operation === 'status'
-            ? index.getSessionStatus?.(platform, sessionId, { consistency: 'stale-ok' })
-            : operation === 'outline'
-              ? index.getSessionOutline?.(platform, sessionId, { consistency: 'stale-ok' })
-              : operation === 'messages'
-                ? index.getMessagePage?.(platform, sessionId, Number(requestContext.query?.page) || 1, Number(requestContext.query?.limit) || 50, { consistency: 'stale-ok' })
-                : null;
-          if (indexCall) return resultFor(requestContext, 'ok', await indexCall);
+        if (capability === 'sessions' && ['launch', 'search', 'searchAcrossProjects', 'recent', 'messages', 'status', 'outline'].includes(operation)) {
+          const read = await readSessionOperation(requestContext, { platform, runtime, sessionHistoryIndex, operation });
+          if (read.status !== 'ok') return resultFor(requestContext, read.status, undefined, read.error);
+          return resultFor(requestContext, 'ok', await decorateReadModel(capability, operation, read.data));
         }
         const target = runtime?.getDriver?.(platform, capability, {
           config: requestContext.config ?? config,

@@ -5,12 +5,52 @@
   "command": "dsh",
   "iconToken": "terminal",
   "defaultVisible": false,
+  "pathResolverId": "dsh",
+  "paths": { "sessions": "{home}/sessions" },
+  "promptFile": "AGENTS.md",
+  "promptLabel": "DSH",
   "resourceTypes": {
-    "skills": true
+    "skills": true,
+    "plugins": true
   },
   "skillActivation": {
     "user": { "mode": "native-symlink", "format": "dsh-skill-v1" },
-    "project": { "mode": "unsupported", "format": null }
+    "project": { "mode": "native-symlink", "format": "dsh-skill-v1" }
   },
-  "capabilities": {}
+  "projectResources": {
+    "instruction": { "path": "AGENTS.md" },
+    "skills": { "canonicalRoot": ".dsh/skills", "readRoots": [".dsh/skills", ".agents/skills"] },
+    "mcp": { "path": null, "format": "none" }
+  },
+  "api": {
+    "prefix": "dsh",
+    "routes": [
+      { "method": "GET", "path": "/channels", "capability": "channels", "operation": "list", "request": "default", "response": "default" },
+      { "method": "POST", "path": "/channels", "capability": "channels", "operation": "create", "request": "default", "response": "default" },
+      { "method": "PUT", "path": "/channels/:channelId", "capability": "channels", "operation": "update", "request": "default", "response": "default" },
+      { "method": "DELETE", "path": "/channels/:channelId", "capability": "channels", "operation": "remove", "request": "default", "response": "default" },
+      { "method": "GET", "path": "/projects", "capability": "projects", "operation": "listProjects", "request": "default", "response": "projects-list" },
+      { "method": "GET", "path": "/sessions/search/global", "capability": "sessions", "operation": "searchAcrossProjects", "request": "default", "response": "sessions-list" },
+      { "method": "GET", "path": "/sessions/recent/list", "capability": "sessions", "operation": "recent", "request": "default", "response": "sessions-list" },
+      { "method": "GET", "path": "/sessions/:projectName", "capability": "sessions", "operation": "listSessions", "request": "default", "response": "sessions-list" },
+      { "method": "GET", "path": "/sessions/:projectName/search", "capability": "sessions", "operation": "search", "request": "default", "response": "sessions-list" },
+      { "method": "GET", "path": "/sessions/:projectName/:sessionId/status", "capability": "sessions", "operation": "status", "request": "default", "response": "default" },
+      { "method": "GET", "path": "/sessions/:projectName/:sessionId/outline", "capability": "sessions", "operation": "outline", "request": "default", "response": "default" },
+      { "method": "GET", "path": "/sessions/:projectName/:sessionId/messages", "capability": "sessions", "operation": "messages", "request": "default", "response": "default" },
+      { "method": "POST", "path": "/sessions/:projectName/:sessionId/launch", "capability": "sessions", "operation": "launch", "request": "default", "response": "default" },
+      { "method": "GET", "path": "/statistics/summary", "capability": "statistics", "operation": "summary", "request": "default", "response": "default" },
+      { "method": "GET", "path": "/statistics/today", "capability": "statistics", "operation": "today", "request": "default", "response": "default" },
+      { "method": "GET", "path": "/statistics/daily/:date", "capability": "statistics", "operation": "daily", "request": "default", "response": "default" }
+    ]
+  },
+  "capabilities": {
+    "mcp": "native:dsh",
+    "projectConfig": "native:dsh",
+    "channels": "native:dsh",
+    "prompts": "generic-prompt",
+    "api": "native:dsh",
+    "projects": "native:dsh",
+    "sessions": "native:dsh",
+    "statistics": "native:dsh"
+  }
 }

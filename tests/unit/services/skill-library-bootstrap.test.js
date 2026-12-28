@@ -133,9 +133,13 @@ describe('SkillLibraryService native discovery', () => {
       projection
     });
     const service = new SkillLibraryService({ registry, controlService, projection });
+    fs.rmdirSync(nativeRoots.gemini);
 
     const snapshot = service.listLibrary();
 
+    expect(fs.existsSync(nativeRoots.gemini)).toBe(false);
+    expect(snapshot.skills[0].targetPaths.claude).toEqual([path.join(nativeRoots.claude, 'review-guide')]);
+    expect(snapshot.skills[0].targetPaths.codex).toEqual([path.join(nativeRoots.codex, 'review-guide')]);
     expect(snapshot.skills).toHaveLength(1);
     expect(snapshot.skills[0]).toEqual(expect.objectContaining({
       name: 'Review Guide',
@@ -157,5 +161,38 @@ describe('SkillLibraryService native discovery', () => {
     }));
 
     expect(service.listLibrary().skills).toHaveLength(1);
+  });
+
+  test('refreshing a configured source leaves a linked CLI on its old bundle until explicit update', async () => {
+    const registry = createRegistry();
+    const projection = new SkillProjectionService({ registry, fsImpl: fs });
+    const controlService = new EffectiveControlService({
+      store: new ControlManifestStore({
+        userPath: path.join(root, 'refresh-control.json'),
+        projectPathResolver: ({ projectPath }) => path.join(projectPath, '.ctx-control.json'),
+        fsImpl: fs
+      }), projection
+    });
+    const service = new SkillLibraryService({ registry, controlService, projection });
+    const { SkillService } = require('../../../src/server/services/skill-service');
+    const worker = new SkillService('claude', { registry, controlService });
+    const localPath = path.join(root, 'fixture');
+    const skill = path.join(localPath, 'remote-demo');
+    fs.mkdirSync(skill, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: remote-demo\ndescription: fixture\n---\nfirst');
+    worker.saveRepos([{ provider: 'local', localPath, enabled: true }]);
+    const repoId = worker.loadRepos()[0].id;
+    await service.refreshSources(worker, { platform: 'claude', scope: 'user' }, repoId);
+    const entry = service.listLibrary().skills.find(row => row.directory === 'remote-demo');
+    const request = { controlKey: entry.controlKey, platform: 'claude', enabled: true };
+    expect(service.setDistribution(request).success).toBe(true);
+    const target = path.join(nativeRoots.claude, 'remote-demo', 'SKILL.md');
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: remote-demo\ndescription: fixture\n---\nsecond');
+    await service.refreshSources(worker, { platform: 'claude', scope: 'user' }, repoId);
+    expect(fs.readFileSync(target, 'utf8')).toContain('first');
+    expect(service.listLibrary().skills.find(row => row.directory === 'remote-demo').targets.claude.status).toBe('stale');
+    const { fingerprint } = service.previewUpdate(request);
+    expect(service.setDistribution({ ...request, fingerprint }).success).toBe(true);
+    expect(fs.readFileSync(target, 'utf8')).toContain('second');
   });
 });

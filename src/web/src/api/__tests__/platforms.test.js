@@ -49,5 +49,5 @@ it('keeps legacy project and session prefixes unchanged', async () => {
   await getSessions('project/name', 'codex')
 
   expect(mocks.get).toHaveBeenNthCalledWith(1, '/codex/projects', { params: undefined })
-  expect(mocks.get).toHaveBeenNthCalledWith(2, '/codex/sessions/project/name', { params: {} })
+  expect(mocks.get).toHaveBeenNthCalledWith(2, '/codex/sessions/project%2Fname', { params: {} })
 })

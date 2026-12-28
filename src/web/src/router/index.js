@@ -1,10 +1,10 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUIConfig } from '../composables/useUIConfig'
-import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 import { usePlatformStore } from '../stores/platforms'
 import { getRoutePlatform } from '../config/platformCatalog'
 
 const Home = () => import('../views/Home.vue')
+const Workbench = () => import('../views/Workbench.vue')
 const ProjectList = () => import('../views/ProjectList.vue')
 const SessionList = () => import('../views/SessionList.vue')
 const WorkspaceManager = () => import('../views/WorkspaceManager.vue')
@@ -33,11 +33,18 @@ function createLegacyRedirectRoutes() {
 }
 
 const routes = [
-  {
-    path: '/',
-    name: 'home',
-    component: Home
-  },
+  { path: '/', name: 'home', redirect: () => {
+    const { uiConfig } = useUIConfig()
+    return { name: uiConfig.value.startPage === 'workbench' ? 'workbench' : 'monitor' }
+  } },
+  { path: '/workbench', name: 'workbench', component: Workbench },
+  { path: '/sessions', name: 'sessions', component: Workbench, props: { sessionsOnly: true } },
+  { path: '/monitor', name: 'monitor', component: Home },
+  { path: '/connections', name: 'connections', component: () => import('../views/Connections.vue') },
+  { path: '/mcp', name: 'mcp', component: () => import('../views/McpManager.vue') },
+  { path: '/prompts', name: 'prompts', component: () => import('../views/PromptsManager.vue') },
+  { path: '/restore', name: 'restore', component: () => import('../views/Restore.vue') },
+  { path: '/unavailable/:platform', name: 'unavailable', component: () => import('../views/Unavailable.vue') },
   {
     path: '/cli/:platform',
     name: 'cli-projects',
@@ -92,26 +99,13 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   if (to.meta.requiresCli !== true) return true
 
-  const platformKey = getRoutePlatform(to)
-  if (!platformKey) return { name: 'home' }
-
-  try {
-    const platformStore = usePlatformStore()
-    const { uiConfig, loadUIConfig } = useUIConfig()
-    await Promise.all([
-      platformStore.load(),
-      loadUIConfig()
-    ])
-
-    const { enabledKeys } = useEnabledCliPlatforms({
-      platformStore,
-      configRef: uiConfig
-    })
-
-    return enabledKeys.value.includes(platformKey) ? true : { name: 'home' }
-  } catch {
-    return { name: 'home' }
-  }
+  const platform = getRoutePlatform(to)
+  const store = usePlatformStore()
+  await store.load()
+  const capability = to.name === 'cli-sessions' ? 'sessions' : 'projects'
+  // Hiding a navigation shortcut must not invalidate a bookmarked project.
+  if (!store.error && store.get(platform)?.enabled && store.hasCapability(platform, capability)) return true
+  return { name: 'unavailable', params: { platform }, query: { from: to.fullPath } }
 })
 export { getRoutePlatform }
 export default router

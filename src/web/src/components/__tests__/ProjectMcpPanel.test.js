@@ -29,7 +29,7 @@ it('passes project scope and path to the MCP form', () => {
     },
     global: {
       stubs: {
-        McpFormDrawer: {
+        McpFormModal: {
           props: ['scope', 'projectPath', 'platform'],
           template: '<div data-testid="mcp-form">{{ scope }} {{ projectPath }} {{ platform }}</div>'
         }

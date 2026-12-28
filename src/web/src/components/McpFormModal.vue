@@ -1,26 +1,22 @@
 <template>
-  <n-drawer v-model:show="visible" :width="drawerWidth" placement="right" :show-mask="true">
-    <n-drawer-content closable :native-scrollbar="false">
-      <template #header>
-        <div class="drawer-header">
-          <n-button quaternary size="small" @click="visible = false">
-            <template #icon>
-              <n-icon><ArrowBackOutline /></n-icon>
-            </template>
-          </n-button>
-          <span class="header-title">{{ isEditing ? '编辑 MCP 服务器' : '添加 MCP 服务器' }}</span>
-        </div>
-      </template>
+  <n-modal
+    v-model:show="visible"
+    preset="card"
+    :title="formTitle"
+    :aria-label="formTitle"
+    :mask-closable="false"
+    style="width: 640px; max-width: 94vw;"
+  >
+    <template #footer>
+      <div class="modal-footer">
+        <n-button @click="visible = false">取消</n-button>
+        <n-button type="primary" :loading="saving" @click="handleSave">
+          {{ isEditing ? '保存' : '添加' }}
+        </n-button>
+      </div>
+    </template>
 
-      <template #footer>
-        <div class="drawer-footer">
-          <n-button @click="visible = false">取消</n-button>
-          <n-button type="primary" :loading="saving" @click="handleSave">
-            {{ isEditing ? '保存' : '添加' }}
-          </n-button>
-        </div>
-      </template>
-
+    <div class="form-body">
       <n-spin :show="loadingPresets">
         <div class="form-content">
           <!-- 预设选择（仅新增时显示） -->
@@ -30,33 +26,38 @@
               <span>快速选择</span>
             </div>
             <div class="preset-grid">
-              <div
+              <button
+                type="button"
+                :aria-pressed="selectedPreset === -1"
                 class="preset-chip"
                 :class="{ active: selectedPreset === -1 }"
                 @click="selectCustom"
               >
                 <n-icon :size="14"><AddOutline /></n-icon>
                 <span>自定义</span>
-              </div>
+              </button>
               <n-tooltip
                 v-for="(preset, index) in presets"
                 :key="preset.id"
                 :disabled="!isPresetInstalled(preset.id)"
               >
                 <template #trigger>
-                  <div
+                  <button
+                    type="button"
+                    :aria-pressed="selectedPreset === index"
+                    :disabled="isPresetInstalled(preset.id)"
                     class="preset-chip"
                     :class="{
                       active: selectedPreset === index,
                       disabled: isPresetInstalled(preset.id)
                     }"
-                    @click="!isPresetInstalled(preset.id) && selectPreset(index)"
+                    @click="selectPreset(index)"
                   >
                     {{ preset.id }}
                     <n-icon v-if="isPresetInstalled(preset.id)" :size="12" class="installed-icon">
                       <CheckmarkCircleOutline />
                     </n-icon>
-                  </div>
+                  </button>
                 </template>
                 已安装
               </n-tooltip>
@@ -76,17 +77,19 @@
               </label>
               <n-input
                 v-model:value="formData.id"
+                :input-props="{ 'aria-label': '服务器 ID', 'aria-required': true, 'aria-invalid': !!idError }"
                 placeholder="服务器唯一标识，如 fetch、memory"
                 :disabled="isEditing"
                 :status="idError ? 'error' : undefined"
               />
-              <span v-if="idError" class="field-error">{{ idError }}</span>
+              <span v-if="idError" class="field-error" role="alert">{{ idError }}</span>
             </div>
 
             <div class="field">
               <label class="field-label">显示名称</label>
               <n-input
                 v-model:value="formData.name"
+                :input-props="{ 'aria-label': '显示名称' }"
                 placeholder="可选，用于展示的名称"
               />
             </div>
@@ -104,7 +107,8 @@
                 :key="platform.key"
                 class="platform-item"
               >
-                <n-switch size="small" v-model:value="formData.apps[platform.key]" />
+                <n-switch size="small" v-model:value="formData.apps[platform.key]"
+                  :aria-label="platform.label || platform.title || platform.key" />
                 <span class="platform-name">{{ platform.label || platform.title || platform.key }}</span>
               </label>
               <span v-if="mcpPlatforms.length === 0" class="platform-empty">
@@ -122,7 +126,7 @@
 
             <div class="field">
               <label class="field-label">类型</label>
-              <n-radio-group v-model:value="serverType" class="type-radios">
+              <n-radio-group v-model:value="serverType" class="type-radios" aria-label="服务器类型">
                 <n-radio value="stdio">
                   <span class="radio-label">stdio</span>
                   <span class="radio-desc">本地命令</span>
@@ -144,6 +148,7 @@
                 </label>
                 <n-input
                   v-model:value="formData.server.command"
+                  :input-props="{ 'aria-label': '命令', 'aria-required': true }"
                   placeholder="如 npx、uvx、node"
                 />
               </div>
@@ -154,7 +159,13 @@
                   v-model:value="formData.server.args"
                   placeholder="点击添加参数"
                   :min="0"
-                />
+                >
+                  <template #create-button-default>添加参数</template>
+                  <template #action="{ index, create, remove }">
+                    <n-button :aria-label="`删除参数 ${index + 1}`" @click="remove(index)">−</n-button>
+                    <n-button :aria-label="`在参数 ${index + 1} 后添加`" @click="create(index)">+</n-button>
+                  </template>
+                </n-dynamic-input>
               </div>
 
               <div class="field">
@@ -164,12 +175,19 @@
                   :on-create="() => ({ key: '', value: '' })"
                   :min="0"
                 >
-                  <template #default="{ value }">
+                  <template #create-button-default>添加环境变量</template>
+                  <template #default="{ value, index }">
                     <div class="kv-row">
-                      <n-input v-model:value="value.key" placeholder="变量名" class="kv-key" />
+                      <n-input v-model:value="value.key" placeholder="变量名" class="kv-key"
+                        :input-props="{ 'aria-label': `环境变量 ${index + 1} 名称` }" />
                       <span class="kv-sep">=</span>
-                      <n-input v-model:value="value.value" placeholder="值" class="kv-value" />
+                      <n-input v-model:value="value.value" placeholder="值" class="kv-value"
+                        :input-props="{ 'aria-label': `环境变量 ${index + 1} 值` }" />
                     </div>
+                  </template>
+                  <template #action="{ index, create, remove }">
+                    <n-button :aria-label="`删除环境变量 ${index + 1}`" @click="remove(index)">−</n-button>
+                    <n-button :aria-label="`在环境变量 ${index + 1} 后添加`" @click="create(index)">+</n-button>
                   </template>
                 </n-dynamic-input>
               </div>
@@ -183,6 +201,7 @@
                 </label>
                 <n-input
                   v-model:value="formData.server.url"
+                  :input-props="{ 'aria-label': 'URL', 'aria-required': true }"
                   placeholder="http://localhost:3000/mcp"
                 />
               </div>
@@ -194,12 +213,19 @@
                   :on-create="() => ({ key: '', value: '' })"
                   :min="0"
                 >
-                  <template #default="{ value }">
+                  <template #create-button-default>添加请求头</template>
+                  <template #default="{ value, index }">
                     <div class="kv-row">
-                      <n-input v-model:value="value.key" placeholder="Header 名" class="kv-key" />
+                      <n-input v-model:value="value.key" placeholder="Header 名" class="kv-key"
+                        :input-props="{ 'aria-label': `请求头 ${index + 1} 名称` }" />
                       <span class="kv-sep">:</span>
-                      <n-input v-model:value="value.value" placeholder="值" class="kv-value" />
+                      <n-input v-model:value="value.value" placeholder="值" class="kv-value"
+                        :input-props="{ 'aria-label': `请求头 ${index + 1} 值` }" />
                     </div>
+                  </template>
+                  <template #action="{ index, create, remove }">
+                    <n-button :aria-label="`删除请求头 ${index + 1}`" @click="remove(index)">−</n-button>
+                    <n-button :aria-label="`在请求头 ${index + 1} 后添加`" @click="create(index)">+</n-button>
                   </template>
                 </n-dynamic-input>
               </div>
@@ -209,12 +235,12 @@
           <!-- 附加信息（可折叠） -->
           <n-collapse class="extra-collapse">
             <n-collapse-item name="extra">
-              <template #header>
-                <div class="collapse-header">
+              <template #header="{ collapsed }">
+                <button type="button" class="collapse-header" :aria-expanded="!collapsed">
                   <n-icon :size="16" class="group-icon"><DocumentTextOutline /></n-icon>
                   <span>附加信息</span>
                   <span class="collapse-hint">（可选）</span>
-                </div>
+                </button>
               </template>
 
               <div class="collapse-content">
@@ -222,6 +248,7 @@
                   <label class="field-label">描述</label>
                   <n-input
                     v-model:value="formData.description"
+                    :input-props="{ 'aria-label': '描述' }"
                     type="textarea"
                     placeholder="服务器功能描述"
                     :rows="2"
@@ -232,6 +259,7 @@
                   <label class="field-label">标签</label>
                   <n-input
                     v-model:value="tagsInput"
+                    :input-props="{ 'aria-label': '标签' }"
                     placeholder="用逗号分隔，如 http, web, fetch"
                   />
                 </div>
@@ -241,6 +269,7 @@
                     <label class="field-label">主页</label>
                     <n-input
                       v-model:value="formData.homepage"
+                      :input-props="{ 'aria-label': '主页' }"
                       placeholder="https://github.com/..."
                     />
                   </div>
@@ -248,6 +277,7 @@
                     <label class="field-label">文档</label>
                     <n-input
                       v-model:value="formData.docs"
+                      :input-props="{ 'aria-label': '文档' }"
                       placeholder="https://..."
                     />
                   </div>
@@ -257,27 +287,24 @@
           </n-collapse>
         </div>
       </n-spin>
-    </n-drawer-content>
-  </n-drawer>
+    </div>
+  </n-modal>
 </template>
 
 <script setup>
 import { ref, computed, watch, reactive } from 'vue'
 import {
-  NDrawer, NDrawerContent, NButton, NIcon, NInput, NSwitch,
+  NModal, NButton, NIcon, NInput, NSwitch,
   NRadioGroup, NRadio, NDynamicInput, NCollapse, NCollapseItem, NSpin, NTooltip
 } from 'naive-ui'
 import {
-  ArrowBackOutline, FlashOutline, AddOutline, InformationCircleOutline,
+  FlashOutline, AddOutline, InformationCircleOutline,
   AppsOutline, ServerOutline, DocumentTextOutline, CheckmarkCircleOutline
 } from '@vicons/ionicons5'
 import { getPresets, saveServer } from '../api/mcp'
 import { saveProjectMcp } from '../api/project-config'
 import message from '../utils/message'
-import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
 import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
-
-const { drawerWidth } = useResponsiveDrawer(520)
 
 const props = defineProps({
   visible: {
@@ -318,6 +345,7 @@ const visible = computed({
 })
 
 const isEditing = computed(() => !!props.editingServer)
+const formTitle = computed(() => isEditing.value ? '编辑 MCP 服务器' : '添加 MCP 服务器')
 
 const presets = ref([])
 const loadingPresets = ref(false)
@@ -593,7 +621,6 @@ async function handleSave() {
   }
 }
 
-// 监听抽屉打开
 watch(() => props.visible, (val) => {
   if (val) {
     loadPresets()
@@ -604,7 +631,7 @@ watch(() => props.visible, (val) => {
       selectedPreset.value = -1
     }
   }
-})
+}, { immediate: true })
 
 // 监听服务器类型变化
 watch(serverType, (newType) => {
@@ -613,19 +640,14 @@ watch(serverType, (newType) => {
 </script>
 
 <style scoped>
-.drawer-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.form-body {
+  max-height: min(68vh, calc(100dvh - 170px));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 3px;
 }
 
-.header-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.drawer-footer {
+.modal-footer {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
@@ -668,6 +690,9 @@ watch(serverType, (newType) => {
 
 .preset-chip {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: inherit;
   align-items: center;
   gap: 4px;
   padding: 6px 12px;
@@ -715,6 +740,7 @@ watch(serverType, (newType) => {
 /* 字段 */
 .field {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 6px;
 }
@@ -743,6 +769,7 @@ watch(serverType, (newType) => {
 /* 平台切换 */
 .platform-toggles {
   display: flex;
+  flex-wrap: wrap;
   gap: 24px;
 }
 
@@ -762,6 +789,7 @@ watch(serverType, (newType) => {
 /* 类型单选 */
 .type-radios {
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
 }
 
@@ -803,6 +831,10 @@ watch(serverType, (newType) => {
 }
 
 .collapse-header {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -822,6 +854,17 @@ watch(serverType, (newType) => {
   flex-direction: column;
   gap: 16px;
   padding-top: 8px;
+}
+
+.preset-chip:focus-visible,
+.collapse-header:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+@media (max-width: 540px) {
+  .field-row { grid-template-columns: 1fr; }
+  .platform-toggles, .type-radios { gap: 12px; }
 }
 
 /* Naive UI 组件覆盖 */

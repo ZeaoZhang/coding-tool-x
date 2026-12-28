@@ -74,9 +74,6 @@ class RepoScannerBase {
   }
 
   ensureDirs() {
-    if (!fs.existsSync(this.installDir)) {
-      fs.mkdirSync(this.installDir, { recursive: true });
-    }
     if (!fs.existsSync(this.configDir)) {
       fs.mkdirSync(this.configDir, { recursive: true });
     }

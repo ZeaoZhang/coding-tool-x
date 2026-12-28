@@ -73,6 +73,7 @@ describe('repo-scanner-base repository config and caching', () => {
     const scanner = createScanner();
 
     expect(scanner.loadRepos()).toEqual([{ owner: 'alpha', name: 'one', branch: 'main', enabled: true }]);
+    expect(fs.existsSync(scanner.installDir)).toBe(false);
 
     scanner.addRepo({ owner: 'beta', name: 'two', branch: 'dev', enabled: true, directory: 'nested' });
     scanner.addRepo({ owner: 'beta', name: 'two', branch: 'release', enabled: true, directory: 'nested' });

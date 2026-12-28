@@ -7,7 +7,8 @@ const crypto = require('crypto');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const { execSync, execFileSync } = require('child_process');
 const { PATHS, NATIVE_PATHS } = require('../config/paths');
-const { loadUIConfig, saveUIConfig } = require('../server/services/ui-config');
+const { normalizeUIConfig } = require('../server/services/ui-config');
+const { recordChange, stageNative, watchResource } = require('../server/services/restore-service');
 const codexSettingsManager = require('./drivers/codex/native-config-implementation');
 const geminiSettingsManager = require('./drivers/gemini/native-config-implementation');
 
@@ -43,13 +44,6 @@ function createClientId(prefix = 'coding-tool') {
   return `${prefix}-${randomPart}`;
 }
 
-function ensureParentDir(filePath) {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function readJsonFile(filePath) {
   if (!fs.existsSync(filePath)) {
     return {};
@@ -63,17 +57,12 @@ function readJsonFile(filePath) {
   }
 }
 
-function writeJsonFile(filePath, value) {
-  ensureParentDir(filePath);
-  fs.writeFileSync(filePath, JSON.stringify(value, null, 2), 'utf8');
-}
-
 function readClaudeSettings() {
   return readJsonFile(NATIVE_PATHS.claude.settings);
 }
 
 function writeClaudeSettings(settings) {
-  writeJsonFile(NATIVE_PATHS.claude.settings, settings);
+  stageNative('claude', NATIVE_PATHS.claude.settings, JSON.stringify(settings, null, 2));
 }
 
 function trimString(value) {
@@ -86,7 +75,7 @@ function normalizeRemoteProviderType(type) {
 }
 
 function createRemoteProviderId(type, index = 0) {
-  return `${type || 'provider'}-${Date.now().toString(36)}-${index}`;
+  return `${type || 'provider'}-${index}`;
 }
 
 function normalizeProviderConfig(type, config = {}) {
@@ -160,7 +149,7 @@ function normalizeRemoteNotificationsConfig(remoteNotifications = {}) {
   };
 }
 
-function getRemoteNotificationsConfig(uiConfig = loadUIConfig()) {
+function getRemoteNotificationsConfig(uiConfig) {
   return normalizeRemoteNotificationsConfig(uiConfig.remoteNotifications);
 }
 
@@ -174,14 +163,21 @@ function applyClaudeDisablePreference(uiConfig = {}, claudeEnabled) {
   return nextConfig;
 }
 
-function saveNotificationUiConfig(remoteNotifications = {}, claudeEnabled) {
-  let uiConfig = loadUIConfig();
-  if (typeof claudeEnabled === 'boolean') {
-    uiConfig = applyClaudeDisablePreference(uiConfig, claudeEnabled);
-  }
-  uiConfig.remoteNotifications = normalizeRemoteNotificationsConfig(remoteNotifications);
-  delete uiConfig.feishuNotification;
-  saveUIConfig(uiConfig);
+function readNotificationConfig() {
+  if (!fs.existsSync(PATHS.uiConfig)) return {};
+  return readObject(() => JSON.parse(fs.readFileSync(PATHS.uiConfig, 'utf8')));
+}
+
+function readObject(read) {
+  try {
+    const value = read();
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* Never return parser errors containing config or credentials. */ }
+  throw createValidationError('无法读取原配置，请检查格式和权限。');
+}
+
+function assertOwned(owned) {
+  if (!owned) throw createValidationError('检测到外部配置或已修改的通知文件，请先人工核对。');
 }
 
 function createValidationError(message) {
@@ -298,12 +294,6 @@ function validateRemoteNotifications(remoteNotifications = {}) {
     }
   });
   return remote;
-}
-
-function removeNotifyScript() {
-  if (fs.existsSync(PATHS.notifyHook)) {
-    fs.unlinkSync(PATHS.notifyHook);
-  }
 }
 
 function parseManagedType(input) {
@@ -1378,8 +1368,7 @@ function runWindowsPowerShellCommand(command) {
 }
 
 function writeNotifyScript(remoteNotifications = {}) {
-  ensureParentDir(PATHS.notifyHook);
-  fs.writeFileSync(PATHS.notifyHook, generateNotifyScript(remoteNotifications), { mode: 0o755 });
+  stageNative('ctx', PATHS.notifyHook, generateNotifyScript(remoteNotifications), 0o700);
 }
 
 function getClaudeHookStatus() {
@@ -1414,7 +1403,10 @@ function getClaudeHookStatus() {
 }
 
 function saveClaudeHook(enabled, type) {
-  const settings = readClaudeSettings();
+  const { bytes } = watchResource('claude', NATIVE_PATHS.claude.settings);
+  const settings = bytes ? readObject(() => JSON.parse(bytes)) : {};
+  checkHookGroups(settings, 'Stop', buildClaudeCommand);
+  if (!enabled && !settings.hooks?.Stop?.some(group => group.hooks.some(h => isManagedNotifyPath(h?.command)))) return;
   const hooks = settings.hooks && typeof settings.hooks === 'object' ? { ...settings.hooks } : {};
   const currentGroups = Array.isArray(hooks.Stop) ? hooks.Stop : [];
 
@@ -1497,9 +1489,14 @@ function getCodexHookStatus() {
 }
 
 function saveCodexHook(enabled, type) {
-  const config = safeReadCodexConfig();
+  const { state } = watchResource('codex', NATIVE_PATHS.codex.config);
+  const config = state ? readObject(() => codexSettingsManager.readConfig()) : {};
   const nextConfig = (config && typeof config === 'object') ? { ...config } : {};
   const managed = isManagedCodexNotify(nextConfig.notify);
+  if (nextConfig.notify != null) {
+    assertOwned(JSON.stringify(nextConfig.notify) === JSON.stringify(buildCodexNotifyCommand(parseManagedType(nextConfig.notify))));
+  }
+  if (!managed && !enabled) return;
 
   if (enabled) {
     nextConfig.notify = buildCodexNotifyCommand(type);
@@ -1507,7 +1504,6 @@ function saveCodexHook(enabled, type) {
     delete nextConfig.notify;
   }
 
-  ensureParentDir(NATIVE_PATHS.codex.config);
   codexSettingsManager.writeConfig(nextConfig);
 }
 
@@ -1559,7 +1555,10 @@ function getGeminiHookStatus() {
 }
 
 function saveGeminiHook(enabled, type) {
-  const settings = safeReadGeminiSettings();
+  watchResource('gemini', geminiSettingsManager.getSettingsPath());
+  const settings = readObject(() => geminiSettingsManager.readSettings());
+  checkHookGroups(settings, 'AfterAgent', buildGeminiCommand);
+  if (!enabled && !settings.hooks?.AfterAgent?.some(group => group.hooks.some(isManagedGeminiHook))) return;
   const nextSettings = (settings && typeof settings === 'object') ? { ...settings } : {};
   const hooks = nextSettings.hooks && typeof nextSettings.hooks === 'object' ? { ...nextSettings.hooks } : {};
   const currentGroups = Array.isArray(hooks.AfterAgent) ? hooks.AfterAgent : [];
@@ -1598,7 +1597,6 @@ function saveGeminiHook(enabled, type) {
     delete nextSettings.hooks;
   }
 
-  ensureParentDir(geminiSettingsManager.getSettingsPath());
   geminiSettingsManager.writeSettings(nextSettings);
 }
 
@@ -1656,76 +1654,84 @@ function getOmpHookStatus() {
   return parseOmpNotificationStatus(fs.readFileSync(extensionPath, 'utf8'));
 }
 
+function checkHookGroups(settings, event, build) {
+  if (settings.hooks === undefined) return;
+  assertOwned(settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks));
+  if (settings.hooks[event] === undefined) return;
+  assertOwned(Array.isArray(settings.hooks[event]));
+  for (const group of settings.hooks[event]) {
+    assertOwned(Array.isArray(group?.hooks) && group.hooks.length);
+    for (const hook of group.hooks) {
+      if (!isManagedGeminiHook(hook)) continue;
+      assertOwned(hook.command === build(parseManagedType(hook.command)));
+    }
+  }
+}
+
+function saveAsset(platform, file, build, enabled, type) {
+  const { bytes } = watchResource(platform, file);
+  if (bytes) assertOwned(bytes.toString() === build(parseManagedType(bytes)));
+  stageNative(platform, file, enabled ? build(type) : null);
+}
+
 function saveOpenCodeHook(enabled, type) {
-  const pluginPath = getOpenCodeManagedPluginPath();
-  const opencodeSettingsManager = require('./drivers/opencode/native-config-implementation');
-  const configPath = opencodeSettingsManager.selectConfigPath();
-
-  if (!enabled) {
-    // Remove plugin file
-    if (fs.existsSync(pluginPath)) {
-      fs.unlinkSync(pluginPath);
-    }
-
-    // Remove from opencode.json plugins array
-    if (fs.existsSync(configPath)) {
-      try {
-        const config = opencodeSettingsManager.readConfig(configPath);
-        if (Array.isArray(config.plugins)) {
-          config.plugins = config.plugins.filter(p => p !== './plugins/coding-tool-notify.js');
-          if (config.plugins.length === 0) {
-            delete config.plugins;
-          }
-          opencodeSettingsManager.writeConfig(configPath, config);
-        }
-      } catch (error) {
-        console.error('Failed to update opencode.json:', error);
-      }
-    }
-    return;
-  }
-
-  // Create plugin file
-  ensureParentDir(pluginPath);
-  fs.writeFileSync(pluginPath, buildOpenCodePluginContent(type), 'utf8');
-
-  // Add to opencode.json plugins array
-  try {
-    const config = fs.existsSync(configPath)
-      ? opencodeSettingsManager.readConfig(configPath)
-      : {};
-
-    if (!Array.isArray(config.plugins)) {
-      config.plugins = [];
-    }
-
-    const pluginRef = './plugins/coding-tool-notify.js';
-    if (!config.plugins.includes(pluginRef)) {
-      config.plugins.push(pluginRef);
-    }
-
-    opencodeSettingsManager.writeConfig(configPath, config);
-  } catch (error) {
-    console.error('Failed to update opencode.json:', error);
-  }
+  const manager = require('./drivers/opencode/native-config-implementation');
+  const configPath = manager.selectConfigPath();
+  saveAsset('opencode', getOpenCodeManagedPluginPath(), buildOpenCodePluginContent, enabled, type);
+  watchResource('opencode', configPath);
+  const config = readObject(() => manager.readConfig(configPath));
+  const ref = './plugins/coding-tool-notify.js';
+  if (config.plugins !== undefined) assertOwned(Array.isArray(config.plugins));
+  if (enabled && !config.plugins?.includes(ref)) {
+    config.plugins = [...(config.plugins || []), ref];
+  } else if (!enabled && config.plugins?.includes(ref)) {
+    config.plugins = config.plugins.filter(item => item !== ref);
+    if (!config.plugins.length) delete config.plugins;
+  } else return;
+  manager.writeConfig(configPath, config);
 }
 
 function saveOmpHook(enabled, type) {
-  const extensionPath = getOmpManagedExtensionPath();
+  saveAsset('omp', getOmpManagedExtensionPath(), buildOmpExtensionContent, enabled, type);
+}
 
-  if (!enabled) {
-    if (fs.existsSync(extensionPath)) {
-      fs.unlinkSync(extensionPath);
-    }
-    return;
+function getDshHookStatus() {
+  const { readDshNotification, buildDshNotificationScript } = require('./drivers/dsh/notification');
+  try {
+    const state = readDshNotification();
+    const content = fs.existsSync(state.file) ? fs.readFileSync(state.file, 'utf8') : null;
+    const type = content?.match(/^\/\/ mode:(dialog|browser|notification)$/m)?.[1] || 'notification';
+    const managed = content === buildDshNotificationScript(type, PATHS.notifyHook);
+    return { enabled: state.owned && managed && state.entries.length === 1, type,
+      external: !state.owned || (content !== null && !managed) };
+  } catch {
+    return { enabled: false, type: 'notification', external: true };
   }
+}
 
-  ensureParentDir(extensionPath);
-  fs.writeFileSync(extensionPath, buildOmpExtensionContent(type), 'utf8');
+function saveDshHook(enabled, type) {
+  const { readDshNotification, buildDshNotificationScript, ID } = require('./drivers/dsh/notification');
+  const state = readDshNotification();
+  assertOwned(state.owned && !getDshHookStatus().external);
+  const patch = path.join(path.dirname(state.file), 'cordis.patch.yml');
+  watchResource('dsh', patch);
+  watchResource('dsh', state.file);
+  stageNative('dsh', state.file, enabled ? buildDshNotificationScript(type, PATHS.notifyHook) : null);
+  if (enabled && !state.entries.length) {
+    state.document.contents.add({ insert: [{ id: ID, name: state.specifier }] });
+  } else if (!enabled && state.entries.length) {
+    const [{ row, insert, index }] = state.entries;
+    insert.items.splice(index, 1);
+    if (!insert.items.length) {
+      const rows = state.document.contents.items;
+      rows.splice(rows.indexOf(row), 1);
+    }
+  } else return;
+  stageNative('dsh', patch, String(state.document));
 }
 
 function getNotificationSettings() {
-  const uiConfig = loadUIConfig();
+  const uiConfig = readNotificationConfig();
   const remoteNotifications = getRemoteNotificationsConfig(uiConfig);
   return {
     success: true,
@@ -1740,7 +1746,8 @@ function getNotificationSettings() {
       codex: getCodexHookStatus(),
       gemini: getGeminiHookStatus(),
       opencode: getOpenCodeHookStatus(),
-      omp: getOmpHookStatus()
+      omp: getOmpHookStatus(),
+      dsh: getDshHookStatus()
     }
   };
 }
@@ -1805,38 +1812,63 @@ function emitBrowserNotification(input = {}) {
   return payload;
 }
 
-function saveNotificationSettings(input = {}) {
-  const remoteNotifications = validateRemoteNotifications(
-    input.remoteNotifications !== undefined
-      ? input.remoteNotifications
-      : {}
-  );
-  const platforms = {
-    claude: normalizePlatformInput(input?.platforms?.claude),
-    codex: normalizePlatformInput(input?.platforms?.codex),
-    gemini: normalizePlatformInput(input?.platforms?.gemini),
-    opencode: normalizePlatformInput(input?.platforms?.opencode),
-    omp: normalizePlatformInput(input?.platforms?.omp)
-  };
+const notificationWriters = {
+  claude: saveClaudeHook, codex: saveCodexHook, gemini: saveGeminiHook,
+  opencode: saveOpenCodeHook, omp: saveOmpHook, dsh: saveDshHook
+};
 
-  saveNotificationUiConfig(remoteNotifications, platforms.claude.enabled);
-
-  const hasManagedPlatform = Object.values(platforms).some((platform) => platform.enabled);
-  if (hasManagedPlatform) {
-    writeNotifyScript(remoteNotifications);
+function stageNotifications(input) {
+  if (Object.keys(input).some(key => !['platforms', 'remoteNotifications', 'fingerprint'].includes(key))) {
+    throw createValidationError('不支持的通知设置字段。');
   }
-
-  saveClaudeHook(platforms.claude.enabled, platforms.claude.type);
-  saveCodexHook(platforms.codex.enabled, platforms.codex.type);
-  saveGeminiHook(platforms.gemini.enabled, platforms.gemini.type);
-  saveOpenCodeHook(platforms.opencode.enabled, platforms.opencode.type);
-  saveOmpHook(platforms.omp.enabled, platforms.omp.type);
-
-  if (!hasManagedPlatform) {
-    removeNotifyScript();
+  if (input.remoteNotifications !== undefined && !Array.isArray(input.remoteNotifications?.providers)) {
+    throw createValidationError('无效的远程通知渠道列表。');
   }
+  const selected = input.platforms || {};
+  const keys = Object.keys(selected);
+  if (!keys.length && input.remoteNotifications === undefined) throw createValidationError('请选择需要保存的通知设置。');
+  for (const key of keys) {
+    if (!Object.hasOwn(notificationWriters, key) || typeof selected[key]?.enabled !== 'boolean') {
+      throw createValidationError('无效的通知平台或开关。');
+    }
+  }
+  watchResource('ctx', PATHS.uiConfig);
+  const ui = readNotificationConfig();
+  const current = getRemoteNotificationsConfig(ui);
+  const remote = input.remoteNotifications === undefined ? current : validateRemoteNotifications(input.remoteNotifications);
+  const status = getNotificationSettings().platforms;
+  const active = Object.keys(status).some(key => (selected[key] || status[key]).enabled);
+  const { bytes } = watchResource('ctx', PATHS.notifyHook);
+  if (bytes) assertOwned(bytes.toString() === generateNotifyScript(current));
+  if (active) writeNotifyScript(remote);
 
-  return getNotificationSettings();
+  for (const key of keys) {
+    const { enabled, type } = normalizePlatformInput(selected[key]);
+    notificationWriters[key](enabled, type);
+  }
+  if (!active && bytes && keys.length) stageNative('ctx', PATHS.notifyHook, null);
+
+  if (input.remoteNotifications !== undefined || selected.claude) {
+    const next = selected.claude ? applyClaudeDisablePreference(ui, selected.claude.enabled) : ui;
+    if (input.remoteNotifications !== undefined) {
+      next.remoteNotifications = remote;
+      delete next.feishuNotification;
+    }
+    const preferences = { ...normalizeUIConfig(next), ...next };
+    stageNative('ctx', PATHS.uiConfig, JSON.stringify(preferences, null, 2), 0o600);
+  }
+}
+
+function previewNotificationSettings(input = {}) {
+  return recordChange('notification', () => stageNotifications(input), { preview: true }).plan;
+}
+
+function saveNotificationSettings(input = {}, source = 'web') {
+  if (typeof input.fingerprint !== 'string') throw createValidationError('请先预览通知变更。');
+  const { plan } = recordChange('notification', () => stageNotifications(input), {
+    source, fingerprint: input.fingerprint
+  });
+  return { ...getNotificationSettings(), change: plan };
 }
 
 function parseNotifyTypeMarker(command) {
@@ -1942,28 +1974,6 @@ function parseStopHookStatus(settings = {}) {
     : { enabled: false, type: 'notification' };
 }
 
-function normalizeSavedPlatformStatus(platform = {}) {
-  return {
-    enabled: platform?.enabled === true,
-    type: normalizeType(platform?.type)
-  };
-}
-
-function buildLegacyClaudeSaveInput(input = {}, currentSettings = getNotificationSettings()) {
-  return {
-    platforms: {
-      claude: input.stopHook !== undefined
-        ? normalizePlatformInput(input.stopHook)
-        : { enabled: false, type: 'notification' },
-      codex: normalizeSavedPlatformStatus(currentSettings?.platforms?.codex),
-      gemini: normalizeSavedPlatformStatus(currentSettings?.platforms?.gemini),
-      opencode: normalizeSavedPlatformStatus(currentSettings?.platforms?.opencode),
-      omp: normalizeSavedPlatformStatus(currentSettings?.platforms?.omp)
-    },
-    remoteNotifications: currentSettings?.remoteNotifications || { providers: [] }
-  };
-}
-
 function getLegacyClaudeHookSettings() {
   return {
     success: true,
@@ -1973,57 +1983,14 @@ function getLegacyClaudeHookSettings() {
 }
 
 function saveLegacyClaudeHookSettings(input = {}) {
-  const currentSettings = getNotificationSettings();
-  saveNotificationSettings(buildLegacyClaudeSaveInput(input, currentSettings));
+  const change = { platforms: { claude: normalizePlatformInput(input.stopHook) } };
+  saveNotificationSettings({ ...change, fingerprint: previewNotificationSettings(change).fingerprint }, 'legacy');
   return getLegacyClaudeHookSettings();
 }
 
 function initDefaultHooks() {
-  try {
-    const uiConfig = loadUIConfig();
-    if (uiConfig.claudeNotificationDisabledByUser === true) {
-      console.log('[Claude Hooks] 用户已主动关闭通知，跳过自动初始化');
-      return;
-    }
-
-    const currentClaudeSettings = readClaudeSettings();
-    const currentStatus = parseStopHookStatus(currentClaudeSettings);
-
-    if (currentStatus.enabled) {
-      if (shouldRepairStopHook(currentClaudeSettings)) {
-        const currentSettings = getNotificationSettings();
-        saveNotificationSettings({
-          platforms: {
-            claude: { enabled: true, type: currentStatus.type || 'notification' },
-            codex: normalizeSavedPlatformStatus(currentSettings?.platforms?.codex),
-            gemini: normalizeSavedPlatformStatus(currentSettings?.platforms?.gemini),
-            opencode: normalizeSavedPlatformStatus(currentSettings?.platforms?.opencode),
-            omp: normalizeSavedPlatformStatus(currentSettings?.platforms?.omp)
-          },
-          remoteNotifications: currentSettings?.remoteNotifications || { providers: [] }
-        });
-        console.log('[Claude Hooks] 检测到旧版 Stop hook 路径，已自动修复');
-      } else {
-        console.log('[Claude Hooks] 已存在 Stop hook 配置，跳过初始化');
-      }
-      return;
-    }
-
-    const currentSettings = getNotificationSettings();
-    saveNotificationSettings({
-      platforms: {
-        claude: { enabled: true, type: 'notification' },
-        codex: normalizeSavedPlatformStatus(currentSettings?.platforms?.codex),
-        gemini: normalizeSavedPlatformStatus(currentSettings?.platforms?.gemini),
-        opencode: normalizeSavedPlatformStatus(currentSettings?.platforms?.opencode),
-        omp: normalizeSavedPlatformStatus(currentSettings?.platforms?.omp)
-      },
-      remoteNotifications: currentSettings?.remoteNotifications || { providers: [] }
-    });
-    console.log('[Claude Hooks] 已自动开启任务完成通知（右上角卡片）');
-  } catch (error) {
-    console.error('[Claude Hooks] 初始化默认配置失败:', error);
-  }
+  // Startup is detection-only. Asset changes require explicit confirmation.
+  return getClaudeHookStatus();
 }
 
 function sendFeishuTest(webhookUrl) {
@@ -2363,16 +2330,7 @@ function runSystemNotification(type, message, platformOverride = os.platform()) 
 }
 
 function syncManagedNotificationAssets() {
-  const settings = getNotificationSettings();
-  const hasManagedPlatform = Object.values(settings?.platforms || {}).some((platform) => platform?.enabled === true);
-
-  if (hasManagedPlatform) {
-    writeNotifyScript(settings.remoteNotifications || {});
-  } else {
-    removeNotifyScript();
-  }
-
-  return settings;
+  return getNotificationSettings();
 }
 
 function testNotification({ type, provider } = {}) {
@@ -2396,6 +2354,7 @@ module.exports = {
   MANAGED_HOOK_NAME,
   getNotificationSettings,
   getLegacyClaudeHookSettings,
+  previewNotificationSettings,
   saveNotificationSettings,
   saveLegacyClaudeHookSettings,
   testNotification,

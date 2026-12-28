@@ -46,7 +46,8 @@ function getDriverRegistry() {
         'generic-filesystem': createGenericFilesystemDriver,
         'generic-openai-compatible': createGenericOpenAICompatibleDriver,
         'generic-mcp': createGenericMcpDriver,
-        'generic-prompt': createGenericPromptDriver
+        'generic-prompt': createGenericPromptDriver,
+        'native:dsh': context => require('./drivers/dsh').createDriver(context)
       }
     });
     registerLegacyDrivers(defaultRegistry);

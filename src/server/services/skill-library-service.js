@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('node:path');
 const crypto = require('crypto');
+const { assertNoSymlinkComponents } = require('../../shared/project-config');
 
 const DISTRIBUTION_MARKER = 'distributionSourceControlKey';
 const DISTRIBUTION_SOURCE_MARKER = 'distributedFrom';
@@ -75,6 +76,29 @@ function success(status, extra = {}) {
   return { success: true, status, ...extra };
 }
 
+function bundleVersion(entry) {
+  return entry.projection?.pinnedArtifact || entry.artifact;
+}
+
+function readVersion(root, artifactRoot) {
+  if (!root || !artifactRoot || !fs.lstatSync(artifactRoot).isDirectory()) throw new Error('技能缓存不可用');
+  assertNoSymlinkComponents(artifactRoot, root);
+  const hashes = new Map();
+  function visit(dir) {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, item.name);
+      if (item.isDirectory()) visit(file);
+      else if (item.isFile()) {
+        const relative = path.relative(root, file).split(path.sep).join('/');
+        hashes.set(relative, crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+      } else throw new Error('技能缓存包含不安全的文件或链接');
+    }
+  }
+  visit(root);
+  if (!hashes.has('SKILL.md')) throw new Error('技能缓存缺少 SKILL.md');
+  return { hashes, content: fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8') };
+}
+
 class SkillLibraryService {
   constructor({ registry, controlService, projection = controlService?.projection, skillServiceFactory = null } = {}) {
     if (!registry || typeof registry.list !== 'function' || typeof registry.resolve !== 'function') {
@@ -111,6 +135,37 @@ class SkillLibraryService {
     return service;
   }
 
+  async refreshSources(service, context, repoId) {
+    // Isolate a single fetch from the live service. The existing bundle worker
+    // normally disables the old projection on change. A download can register
+    // cache metadata, but must never get permission to change a CLI link.
+    const worker = Object.create(service);
+    const control = service.controlService;
+    if (repoId) {
+      const repo = service.loadRepos().find(item => item.enabled && item.id === repoId);
+      if (!repo) throw new Error('仓库源已移除或停用');
+      worker.loadRepos = () => [repo];
+    }
+    worker.controlService = {
+      getSkill: (key, scope) => control.getSkill(key, scope),
+      registerSkill(next) {
+        const current = control.getSkill(next.controlKey, next);
+        if (current?.enabled && current.projection?.managedLink) {
+          const active = bundleVersion(current);
+          next.enabled = true;
+          next.projection = {
+            ...current.projection,
+            pinnedArtifact: samePath(active.root, next.artifact.root) ? null : active
+          };
+        }
+        return control.registerSkill(next);
+      }
+    };
+    const result = await worker.refreshRemoteSkills(context);
+    service.clearCache();
+    return result;
+  }
+
   /**
    * Discover real native Skill directories so the unified library is complete
    * before any platform panel or remote refresh has run. This intentionally
@@ -118,6 +173,7 @@ class SkillLibraryService {
    * Claude/Codex/Agents copywork as additional library rows.
    */
   _bootstrapNativeSkills(platforms) {
+    const warnings = [];
     for (const platform of platforms) {
       if (this._capability(platform.key).mode === 'unsupported') continue;
       const service = this._skillService(platform.key);
@@ -126,6 +182,11 @@ class SkillLibraryService {
         if (typeof service.refreshOmpPaths === 'function') service.refreshOmpPaths();
         const root = service.installDir;
         if (!root || !fs.existsSync(root)) continue;
+        if (!fs.lstatSync(root).isDirectory()) {
+          warnings.push(`${platform.label} · ${root} 不是独立目录，未扫描`);
+          continue;
+        }
+        fs.accessSync(root, fs.constants.R_OK);
         const nativeSkills = [];
         service.scanLocalDir(root, root, nativeSkills, {
           includeHiddenDirs: platform.key === 'codex',
@@ -137,9 +198,10 @@ class SkillLibraryService {
         if (nativeSkills.length === 0 || typeof service._applyControlState !== 'function') continue;
         service._applyControlState(nativeSkills, { scope: 'user' });
       } catch (error) {
-        console.warn(`[SkillLibrary] Native Skill scan failed for ${platform.key}:`, error.message);
+        warnings.push(`${platform.label} · ${service.installDir} 无法扫描：${error.message}`);
       }
     }
+    return warnings;
   }
 
   _platforms() {
@@ -186,6 +248,7 @@ class SkillLibraryService {
     if (this.projection && typeof this.projection.inspect === 'function') {
       const inspection = this.projection.inspect({
         ...entry,
+        artifact: bundleVersion(entry),
         platform,
         scope: 'user',
         projectPath: null
@@ -308,114 +371,35 @@ class SkillLibraryService {
     ));
   }
 
-  _ownTargetStatus(entry, capability) {
-    if (capability.mode === 'unsupported') {
-      return { enabled: false, status: 'unsupported' };
-    }
-    const own = this._inspect(entry.platform, entry, capability);
-    if (own.status === 'native') return { enabled: true, status: 'native' };
-    if (own.status === 'enabled') {
-      return { enabled: true, status: 'enabled' };
-    }
-    if (own.status === 'conflict') return { enabled: false, status: 'conflict' };
-    if (own.status === 'unsupported') return { enabled: false, status: 'unsupported' };
-    if (own.status === 'error') return { enabled: false, status: 'error' };
-    return { enabled: false, status: 'disabled' };
-  }
-
-  _groupEntryTargetStatus(entry, capability) {
-    if (capability.mode === 'unsupported') {
-      return { enabled: false, status: 'unsupported' };
-    }
-    const inspected = this._inspect(entry.platform, entry, capability);
-    if (inspected.status === 'native') {
-      return { enabled: true, status: 'native' };
-    }
-    if (inspected.status === 'enabled') {
-      return { enabled: true, status: 'enabled' };
-    }
-    if (inspected.status === 'conflict') return { enabled: false, status: 'conflict' };
-    if (inspected.status === 'unsupported') return { enabled: false, status: 'unsupported' };
-    if (inspected.status === 'error') return { enabled: false, status: 'error' };
-    return { enabled: false, status: 'disabled' };
-  }
-
-  _groupTargetStatus(group, destination, capability, distributionsBySource) {
-    const primary = group.primary;
-    if (destination === normalizePlatformKey(primary.platform)) {
-      return this._ownTargetStatus(primary, capability);
-    }
-    const groupEntry = group.byPlatform.get(destination) || null;
-    const target = distributionsBySource.get(`${destination}\0${primary.controlKey}`) || null;
-
-    if (groupEntry) {
-      const groupStatus = this._groupEntryTargetStatus(groupEntry, capability);
-      if (groupStatus.status === 'enabled' || groupStatus.status === 'stale') return groupStatus;
-      if (target) {
-        const markerStatus = this._distributionTargetStatus({
-          source: primary,
-          platform: destination,
-          target,
-          capability
-        });
-        if (markerStatus.enabled) return markerStatus;
-      }
-      return groupStatus;
-    }
-
-    return this._distributionTargetStatus({
-      source: primary,
-      platform: destination,
-      target,
-      capability
-    });
-  }
-
-  _distributionTargetStatus({ source, platform, target, capability }) {
-    if (capability.mode === 'unsupported') {
-      return { enabled: false, status: 'unsupported' };
-    }
-    if (target) {
-      const inspected = this._inspect(target.platform, target, capability);
-      if (inspected.status === 'enabled') {
-        if (!samePath(target.artifact?.root, source.artifact?.root)) {
-          return { enabled: true, status: 'stale' };
-        }
-        return { enabled: true, status: 'enabled' };
-      }
-      if (inspected.status === 'native' || inspected.status === 'conflict') {
-        return { enabled: false, status: 'conflict' };
-      }
-      if (inspected.status === 'unsupported') return { enabled: false, status: 'unsupported' };
-      if (inspected.status === 'error') return { enabled: false, status: 'error' };
-      return { enabled: false, status: 'disabled' };
-    }
-
-    const directory = entryDirectory(source);
-    if (!directory) return { enabled: false, status: 'disabled' };
-    const synthetic = {
-      kind: 'skill',
-      platform,
-      scope: 'user',
-      projectPath: null,
-      sourceKey: source.sourceKey,
-      targetDirectory: directory,
-      artifact: isPlainObject(source.artifact) ? clone(source.artifact) : null,
-      projection: { mode: capability.mode, sourceKey: source.sourceKey }
+  _groupTargetStatus(group, platform, capability, distributionsBySource) {
+    const source = group.primary;
+    const own = group.byPlatform.get(platform);
+    const marker = distributionsBySource.get(`${platform}\0${source.controlKey}`);
+    const entry = own || marker || {
+      kind: 'skill', platform, sourceKey: source.sourceKey, targetDirectory: entryDirectory(source),
+      artifact: source.artifact, projection: { mode: capability.mode, sourceKey: source.sourceKey }
     };
-    const inspected = this._inspect(synthetic.platform, synthetic, capability);
-    if (inspected.status === 'enabled') {
-      if (samePath(inspected.artifactRoot, source.artifact?.root)) {
-        return { enabled: true, status: 'enabled' };
+    let inspected = this._inspect(platform, entry, capability);
+    let distributed = !own && marker;
+    if (own && marker && inspected.status !== 'enabled') {
+      const linked = this._inspect(platform, marker, capability);
+      if (linked.status === 'enabled') {
+        inspected = linked;
+        distributed = marker;
       }
-      return { enabled: false, status: 'conflict' };
     }
-    if (inspected.status === 'native' || inspected.status === 'conflict') {
-      return { enabled: false, status: 'conflict' };
+    let status = inspected.status;
+    if (status === 'native' && (!own || distributed)) status = 'conflict';
+    if (status === 'enabled') {
+      if (distributed && !samePath(marker.artifact?.root, source.artifact?.root)) status = 'stale';
+      else if (!distributed && own?.projection?.pinnedArtifact) status = 'stale';
+      else if (!own && !marker && !samePath(inspected.artifactRoot, source.artifact?.root)) status = 'conflict';
     }
-    if (inspected.status === 'unsupported') return { enabled: false, status: 'unsupported' };
-    if (inspected.status === 'error') return { enabled: false, status: 'error' };
-    return { enabled: false, status: 'disabled' };
+    return {
+      target: { enabled: ['native', 'enabled', 'stale'].includes(status), status },
+      path: inspected.path,
+      reason: inspected.message || inspected.conflictWith
+    };
   }
 
   _artifactMetadata(entry) {
@@ -445,7 +429,7 @@ class SkillLibraryService {
 
   listLibrary() {
     const platforms = this._platforms();
-    this._bootstrapNativeSkills(platforms);
+    const warnings = this._bootstrapNativeSkills(platforms);
     const state = this._buildState();
 
     const skills = state.groups.map(group => {
@@ -454,13 +438,18 @@ class SkillLibraryService {
       const directory = entryDirectory(primary);
       const fields = this._rowFields(primary, directory);
       const targets = {};
+      const targetPaths = {};
+      const targetReasons = {};
       for (const destination of state.platforms) {
-        targets[destination.key] = this._groupTargetStatus(
+        const inspected = this._groupTargetStatus(
           group,
           destination.key,
           state.capabilities.get(destination.key),
           state.distributionsBySource
         );
+        targets[destination.key] = inspected.target;
+        targetPaths[destination.key] = inspected.path ? [inspected.path] : [];
+        if (inspected.reason) targetReasons[destination.key] = inspected.reason;
       }
       return {
         controlKey: primary.controlKey,
@@ -468,6 +457,14 @@ class SkillLibraryService {
         directory,
         description: fields.description,
         platform,
+        source: primary.source?.kind, sourceScope: 'user',
+        sourcePlatforms: [...group.byPlatform.keys()],
+        repoId: primary.source?.repoId, repoProvider: primary.repoProvider,
+        fullDirectory: primary.source?.fullDirectory || directory,
+        revision: primary.source?.revision || primary.artifact?.contentHash,
+        updatedAt: primary.artifact?.fetchedAt || primary.updatedAt,
+        protected: primary.protected === true, readonly: primary.readonly === true,
+        targetPaths, targetReasons,
         targets
       };
     }).sort((left, right) => (
@@ -476,7 +473,7 @@ class SkillLibraryService {
       || left.controlKey.localeCompare(right.controlKey)
     ));
 
-    return { platforms: state.platforms, skills };
+    return { platforms: state.platforms, skills, warnings };
   }
 
   _findSource(controlKey) {
@@ -563,7 +560,80 @@ class SkillLibraryService {
     };
   }
 
-  setDistribution({ controlKey, platform, enabled } = {}) {
+  previewUpdate({ controlKey, platform, scope = 'user', projectPath = null }) {
+    if (scope === 'project') {
+      const current = this.controlService.getSkill(controlKey, { scope, projectPath });
+      if (!current?.projection?.pinnedArtifact || current.platform !== platform || current.projectPath !== projectPath) {
+        return refusal('not_found', '当前项目没有此技能更新', 404);
+      }
+      const target = this.projection.inspect({ ...current, artifact: bundleVersion(current) });
+      return this._updatePreview(controlKey, platform, current, current, target);
+    }
+    const found = this._findSource(controlKey);
+    if (!found?.source) return refusal('not_found', '技能来源不存在', 404);
+    const { source, state, group } = found;
+    const marker = state.distributionsBySource.get(`${platform}\0${source.controlKey}`);
+    const current = marker || group.byPlatform.get(platform);
+    const latest = marker ? source : current;
+    const target = current && this._inspect(platform, current, state.capabilities.get(platform));
+    return this._updatePreview(controlKey, platform, current, latest, target);
+  }
+
+  _updatePreview(controlKey, platform, current, latest, target) {
+    if (!target?.owned || target.status !== 'enabled' || samePath(bundleVersion(current).root, latest.artifact.root)) {
+      return refusal('conflict', '链接或版本已变化，请刷新技能库', 409);
+    }
+    const oldVersion = readVersion(bundleVersion(current).root, this.projection.artifactRoot);
+    const newVersion = readVersion(latest.artifact.root, this.projection.artifactRoot);
+    const files = new Set([...oldVersion.hashes.keys(), ...newVersion.hashes.keys()]);
+    const changes = [...files].filter(file => oldVersion.hashes.get(file) !== newVersion.hashes.get(file))
+      .map(file => ({ file, type: !oldVersion.hashes.has(file) ? '新增' : !newVersion.hashes.has(file) ? '删除' : '修改' }));
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify([
+      controlKey, platform, target.path, current.projection.managedLink, latest.artifact,
+      [...oldVersion.hashes], [...newVersion.hashes]
+    ])).digest('hex');
+    return success('preview', {
+      path: target.path, platform, changes, before: oldVersion.content, after: newVersion.content, fingerprint
+    });
+  }
+
+  _switchVersion(current, next, enabled) {
+    const control = this.controlService;
+    const toggle = value => control.setSkillEnabled({
+      platform: current.platform, scope: current.scope, projectPath: current.projectPath,
+      controlKey: current.controlKey, enabled: value
+    });
+    const previous = {
+      ...current, artifact: bundleVersion(current), projection: { ...current.projection, pinnedArtifact: null }
+    };
+    if (current.projection?.pinnedArtifact) control.registerSkill(previous);
+    const disabled = this._resultFromControl(toggle(false), false);
+    if (!disabled.success) {
+      control.registerSkill(current);
+      return disabled;
+    }
+    let result;
+    try {
+      control.registerSkill({
+        ...next, enabled: false,
+        projection: { ...next.projection, managedLink: null, pinnedArtifact: null, state: 'disabled' }
+      });
+      if (!enabled) return success('disabled');
+      result = this._resultFromControl(toggle(true), true);
+      if (result.success) return result;
+    } catch (error) {
+      result = refusal('projection_failed', error.message, 500);
+    }
+    control.registerSkill(previous);
+    const restored = toggle(true);
+    if (!this._resultFromControl(restored, true).success) {
+      return refusal('projection_failed', '更新失败，旧版链接未能恢复，请检查目标目录', 500);
+    }
+    control.registerSkill({ ...current, projection: { ...current.projection, managedLink: restored.projection.managedLink } });
+    return result;
+  }
+
+  setDistribution({ controlKey, platform, enabled, fingerprint, scope = 'user', projectPath = null } = {}, { requirePreview = false } = {}) {
     const key = String(controlKey || '').trim();
     if (!key) return refusal('invalid_request', 'Missing controlKey', 400);
     const destinationPlatform = normalizePlatformKey(platform);
@@ -572,6 +642,14 @@ class SkillLibraryService {
 
     const destination = this._platforms().find(item => item.key === destinationPlatform);
     if (!destination) return refusal('invalid_target', `Unknown platform: ${destinationPlatform}`, 400);
+    if (scope === 'project') {
+      const request = { controlKey: key, platform: destinationPlatform, scope, projectPath };
+      const preview = this.previewUpdate(request);
+      if (!preview.success) return preview;
+      if (enabled && preview.fingerprint !== fingerprint) return refusal('plan_changed', '请重新预览项目技能更新', 409);
+      const current = this.controlService.getSkill(key, { scope, projectPath });
+      return this._switchVersion(current, current, enabled);
+    }
 
     const found = this._findSource(key);
     if (!found) return refusal('not_found', 'Skill library entry not found', 404);
@@ -584,6 +662,23 @@ class SkillLibraryService {
     const capability = this._capability(destinationPlatform);
     if (capability.mode === 'unsupported') {
       return refusal('unsupported', 'Destination platform does not support Skill distribution');
+    }
+    if (requirePreview && enabled && !fingerprint) {
+      const { target } = this._groupTargetStatus(found.group, destinationPlatform, capability, found.state.distributionsBySource);
+      if (target.status === 'stale') return refusal('stale', '请先预览并确认此目标的更新', 409);
+    }
+    if (fingerprint !== undefined) {
+      const preview = this.previewUpdate({ controlKey: key, platform: destinationPlatform });
+      if (!preview.success || preview.fingerprint !== fingerprint) {
+        return refusal('plan_changed', '更新计划已变化，请重新预览', 409);
+      }
+    }
+    const own = found.group.byPlatform.get(destinationPlatform);
+    if (own?.projection?.pinnedArtifact) {
+      const inspection = this._inspect(destinationPlatform, own, capability);
+      if (!inspection.owned) return refusal('conflict', '无法验证旧版链接的归属');
+      if (enabled && !fingerprint) return refusal('stale', '请先预览并确认此目标的更新');
+      return this._switchVersion(own, own, enabled);
     }
 
     if (destinationPlatform === normalizePlatformKey(source.platform)) {
@@ -647,6 +742,7 @@ class SkillLibraryService {
       if (enabled) return success('native');
       return refusal('native', 'Native Skill directories cannot be removed through distribution');
     }
+    if (['conflict', 'error'].includes(inspected.status)) return refusal(inspected.status, '无法确认技能链接归属');
     const next = this.controlService.setSkillEnabled({
       platform: source.platform,
       controlKey: source.controlKey,
@@ -700,16 +796,7 @@ class SkillLibraryService {
     const targetEntry = built.entry;
 
     if (inspected?.status === 'enabled') {
-      const disabled = this.controlService.setSkillEnabled({
-        platform,
-        controlKey: targetKey,
-        scope: 'user',
-        projectPath: null,
-        enabled: false
-      });
-      if (!disabled || disabled.enabled !== false || disabled.status === 'conflict' || disabled.status === 'projection_failed') {
-        return this._resultFromControl(disabled, false);
-      }
+      return this._switchVersion(existing, targetEntry, true);
     }
 
     this.controlService.registerSkill(targetEntry);

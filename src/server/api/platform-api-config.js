@@ -22,6 +22,9 @@ function requestContext(request, manifest, route, config) {
   return {
     platform: manifest.key,
     manifest,
+    // A manifest can use the same operation name for two capabilities
+    // (e.g. proxy.status and sessions.status).
+    route,
     config,
     params,
     query: normalizeQuery(request.query),
@@ -41,11 +44,22 @@ function projectPayload(data, context) {
   return payload;
 }
 
-function sessionPayload(data) {
+function sessionPayload(data, manifest) {
   if (Array.isArray(data)) return { sessions: data, meta: {} };
   const payload = cloneObject(data);
   if (!Array.isArray(payload.sessions)) payload.sessions = [];
   if (!payload.meta || typeof payload.meta !== 'object' || Array.isArray(payload.meta)) payload.meta = {};
+  if (payload.sessions.length && manifest?.capabilities?.sessions === `legacy:${manifest.key}`) {
+    const aliases = require('../services/alias').loadAliases();
+    payload.aliases = {};
+    for (const session of payload.sessions) {
+      const id = session.sessionId;
+      if (Object.hasOwn(aliases, id)) {
+        session.alias = aliases[id];
+        payload.aliases[id] = aliases[id];
+      }
+    }
+  }
   return payload;
 }
 

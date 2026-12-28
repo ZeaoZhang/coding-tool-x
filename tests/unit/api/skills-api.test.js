@@ -35,7 +35,8 @@ beforeEach(() => {
     filename: skillServicePath,
     loaded: true,
     exports: {
-      SkillService: SkillServiceStub
+      SkillService: SkillServiceStub,
+      getNativeSkillRoot: () => null
     }
   };
 
@@ -800,6 +801,27 @@ describe('new Skill control surface', () => {
     expect(allowed.status).toBe(200);
     expect(mismatched.status).toBe(404);
     expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  test('first project toggle registers the discovered skill before activation', async () => {
+    const cwd = fs.realpathSync(process.cwd());
+    const controlKey = `skill:claude:project:${cwd}:native:claude:demo`;
+    const candidate = { controlKey, scope: 'project', projectPath: cwd, platform: 'claude' };
+    mockService.getProjectSkillCandidate = vi.fn(() => candidate);
+    let registered;
+    const app = buildInjectedApp({ controlService: {
+      getSkill: () => registered,
+      registerSkill: entry => { registered = entry; },
+      setSkillEnabled: ({ enabled }) => {
+        if (!registered) throw new Error('Skill control entry not found');
+        return { ...registered, enabled };
+      }
+    } });
+    const res = await request(app).put('/toggle', {
+      platform: 'claude', scope: 'project', cwd, controlKey, enabled: false
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ...candidate, enabled: false });
   });
 
   test('PUT toggle delegates activation to the effective control service', async () => {

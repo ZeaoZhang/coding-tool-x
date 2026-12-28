@@ -174,6 +174,8 @@ describe('SkillService constructor', () => {
     const { SkillService } = require('../../../src/server/services/skill-service');
     const svc = new SkillService('claude');
     expect(svc.installDir).toBe(path.join(testDir, 'claude-skills'));
+    expect(svc.getInstalledSkills()).toEqual([]);
+    expect(fs.existsSync(svc.installDir)).toBe(false);
   });
 
   it('sets platform to codex when passed codex', () => {
@@ -1045,6 +1047,7 @@ describe('SkillService file operations', () => {
     const outside = path.join(testDir, 'outside-skill');
     fs.mkdirSync(outside, { recursive: true });
     fs.writeFileSync(path.join(outside, 'SKILL.md'), '# Outside');
+    fs.mkdirSync(svc.installDir, { recursive: true });
     fs.symlinkSync(outside, path.join(svc.installDir, 'foreign-link'), 'dir');
 
     expect(() => svc.getSkillFiles('foreign-link')).toThrow(/not a managed artifact/i);
@@ -1303,7 +1306,19 @@ describe('SkillService project scope', () => {
     );
 
     const result = await svc.scanSkills({ scope: 'project', cwd: projectRoot });
+    expect(fs.existsSync(path.join(projectRoot, '.ctx-control.json'))).toBe(false);
     const skills = result.skills;
+    const candidate = await svc.getProjectSkillCandidate(skills[0].controlKey, projectRoot);
+    expect(candidate).toMatchObject({
+      controlKey: skills[0].controlKey, scope: 'project', projectPath: fs.realpathSync(projectRoot)
+    });
+    expect(fs.existsSync(path.join(projectRoot, '.ctx-control.json'))).toBe(false);
+    svc.controlService.registerSkill({ ...candidate, enabled: false });
+    const manifest = path.join(projectRoot, '.ctx-control.json');
+    const saved = fs.readFileSync(manifest, 'utf8');
+    const next = await svc.scanSkills({ scope: 'project', cwd: projectRoot });
+    expect(next.skills[0].enabled).toBe(false);
+    expect(fs.readFileSync(manifest, 'utf8')).toBe(saved);
 
     expect(fs.existsSync(path.join(projectSkillDir, 'SKILL.md'))).toBe(true);
     expect(skills).toEqual(expect.arrayContaining([

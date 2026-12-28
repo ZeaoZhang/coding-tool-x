@@ -1,5 +1,5 @@
 <template>
-  <div class="layout">
+  <div class="layout" :class="{ compact }" @keydown.esc="mobileNav = false">
     <!-- 环境变量冲突弹窗 -->
     <EnvConflictModal
       v-model:visible="showEnvModal"
@@ -45,64 +45,73 @@
       </div>
     </n-modal>
 
-    <!-- Global Header -->
-    <header class="header">
-      <div class="logo-section" @click="goHome">
+    <button v-if="mobileNav" class="nav-backdrop" aria-label="关闭导航" @click="mobileNav = false" />
+    <aside class="sidebar" :class="{ opened: mobileNav }" aria-label="主导航">
+      <button class="brand" :aria-label="APP_NAME" @click="goHome">
         <div class="logo-wrapper">
           <img src="/logo.png" :alt="`${APP_NAME} logo`" class="logo-image" />
         </div>
         <div class="title-group">
-          <h1 class="title-main">{{ APP_NAME }}</h1>
+          <span class="title-main">{{ APP_NAME }}</span>
           <span class="title-sub">AI 编程工作台</span>
         </div>
-      </div>
-
-      <!-- Navigation Tabs -->
-      <div class="nav-tabs">
-        <div
-          class="nav-tab"
-          :class="{ active: currentRoute === 'home' }"
-          @click="router.push({ name: 'home' })"
-        >
-          <n-icon :size="18" class="nav-icon">
-            <HomeOutline />
-          </n-icon>
-          <span class="nav-label">Home</span>
-        </div>
-        <div
-          v-for="platform in platformNavigation"
-          :key="platform.key"
-          class="nav-tab"
-          :class="{ active: currentChannel === platform.key || (currentRoute === 'skills' && route.query.platform === platform.key) }"
-          @click="openPlatform(platform)"
-        >
-          <n-icon :size="18" class="nav-icon">
-            <component :is="platform.icon" />
-          </n-icon>
-          <span class="nav-label">{{ platform.label }}</span>
-        </div>
-        <div
-          class="nav-tab"
-          :class="{ active: currentRoute === 'analytics' }"
-          @click="router.push({ name: 'analytics' })"
-        >
-          <n-icon :size="18" class="nav-icon">
-            <StatsChartOutline />
-          </n-icon>
-          <span class="nav-label">Analytics</span>
-        </div>
-      </div>
-
+      </button>
+      <nav @click="mobileNav = false">
+        <button v-for="item in pages" :key="item.name" class="page-link"
+          :aria-current="currentRoute === item.name ? 'page' : undefined"
+          :aria-label="item.label" :title="item.label" @click="router.push({ name: item.name })">
+          <n-icon :size="18"><component :is="item.icon" /></n-icon>
+          <span class="nav-label">{{ item.label }}</span>
+        </button>
+        <div class="section-label">资源</div>
+        <button aria-label="技能库" title="技能库" :aria-current="currentRoute === 'skills' ? 'page' : undefined" @click="router.push({ name: 'skills' })">
+          <n-icon :size="18"><ExtensionPuzzleOutline /></n-icon><span class="nav-label">技能库</span>
+        </button>
+        <button aria-label="MCP 服务器" title="MCP 服务器" :aria-current="currentRoute === 'mcp' ? 'page' : undefined" @click="router.push({ name: 'mcp' })">
+          <n-icon :size="18"><ServerOutline /></n-icon><span class="nav-label">MCP 服务器</span>
+        </button>
+        <button aria-label="提示词" title="提示词" :aria-current="currentRoute === 'prompts' ? 'page' : undefined" @click="router.push({ name: 'prompts' })">
+          <n-icon :size="18"><ChatboxOutline /></n-icon><span class="nav-label">提示词</span>
+        </button>
+        <button aria-label="插件" title="插件" :aria-current="currentRoute === 'plugins' ? 'page' : undefined" @click="router.push({ name: 'plugins' })">
+          <n-icon :size="18"><CubeOutline /></n-icon><span class="nav-label">插件</span>
+        </button>
+        <template v-if="currentRoute !== 'monitor' && currentRoute !== 'connections'">
+          <div class="section-label">平台快捷入口</div>
+          <button v-for="platform in platformNavigation" :key="platform.key"
+            class="nav-tab" :aria-label="platform.label" :title="platform.label"
+            :aria-current="currentChannel === platform.key ? 'page' : undefined"
+            @click="openPlatform(platform)">
+            <n-icon :size="18"><component :is="platform.icon" /></n-icon>
+            <span class="nav-label">{{ platform.label }}</span>
+          </button>
+          <button aria-label="管理平台" title="管理平台" @click="showSettingsDrawer = true">
+            <n-icon :size="18"><AddOutline /></n-icon><span class="nav-label">管理平台</span>
+          </button>
+        </template>
+      </nav>
+      <button class="collapse-nav" :aria-label="compact ? '展开导航' : '收起导航'" @click="compact = !compact">
+        <n-icon :size="18"><MenuOutline /></n-icon><span class="nav-label">收起导航</span>
+      </button>
+    </aside>
+    <header class="header">
+      <button class="mobile-menu" aria-label="打开导航" :aria-expanded="mobileNav" @click="mobileNav = true">
+        <n-icon :size="21"><MenuOutline /></n-icon>
+      </button>
+      <button v-if="canSetHome" class="set-home" @click="setHome">设为首页</button>
+      <button v-if="currentRoute === 'workbench' && runningKeys.length" class="running" @click="openRunningProxy">
+        {{ runningKeys.length }} 个代理运行中
+      </button>
       <div class="header-actions">
         <!-- Env Conflict Warning -->
         <n-tooltip v-if="envConflicts.length > 0" trigger="hover">
           <template #trigger>
-            <div class="env-warning-btn" @click="showEnvModal = true">
+            <button class="env-warning-btn" aria-label="查看环境变量冲突" @click="showEnvModal = true">
               <n-icon :size="18" class="env-warning-icon">
                 <WarningOutline />
               </n-icon>
               <span class="env-warning-count">{{ envConflicts.length }}</span>
-            </div>
+            </button>
           </template>
           检测到 {{ envConflicts.length }} 个环境变量冲突，点击查看
         </n-tooltip>
@@ -128,35 +137,6 @@
           </div>
         </div>
 
-        <!-- Workspace Button -->
-        <HeaderButton
-          :icon="FolderOpenOutline"
-          tooltip="工作区管理"
-          @click="showWorkspaceDrawer = true"
-        />
-
-        <!-- Prompts Button -->
-        <HeaderButton
-          :icon="ChatboxOutline"
-          tooltip="Prompts 管理"
-          @click="showPromptsDrawer = true"
-        />
-
-        <!-- MCP Button -->
-        <HeaderButton
-          :icon="ServerOutline"
-          tooltip="MCP 服务器管理"
-          @click="showMcpDrawer = true"
-        />
-
-        <!-- Skills Library Button -->
-        <HeaderButton
-          :icon="ExtensionPuzzleOutline"
-          tooltip="Skills 技能库管理"
-          @click="showSkillLibraryDrawer = true"
-        />
-
-
         <HeaderButton
           :icon="SettingsOutline"
           tooltip="设置"
@@ -179,29 +159,19 @@
           </template>
         </n-spin>
       </div>
+      <div v-if="(currentRoute === 'workbench' || currentRoute === 'connections') && hiddenRunning.length"
+        class="hidden-running" role="status">
+        <span>{{ hiddenRunning.join('、') }} 已隐藏，代理仍在运行。如需停止，请在「平台显示」中重新显示该平台，再到「渠道管理」停止代理。</span>
+        <button type="button" @click="showSettingsDrawer = true">打开设置</button>
+      </div>
 
       <!-- Left Content Area (Router View) -->
-      <div class="left-content">
+      <div class="left-content" :class="{ scrollable: ['skills','workspaces','config-templates','plugins','unavailable'].includes(currentRoute) }">
         <router-view v-slot="{ Component }">
           <component :is="Component" :key="routeViewKey" />
         </router-view>
       </div>
-
-      <!-- Right Panel (Global) - Only show if not on home page and at least one panel is enabled -->
-      <!-- 首页不显示过渡动画，避免页面从窄变宽的卡顿感 -->
-      <RightPanel
-        v-if="shouldShowRightPanel"
-        :show-channels="showChannels"
-        :show-logs="showLogs"
-        :proxy-running="effectiveProxyRunning"
-        :proxy-loading="effectiveProxyLoading"
-        @proxy-toggle="handleProxyToggle"
-        @show-recent="showRecentDrawer = true"
-      />
     </div>
-
-    <!-- Recent Sessions Drawer -->
-    <RecentSessionsDrawer v-model:visible="showRecentDrawer" :channel="currentChannel" />
 
     <!-- Favorites Drawer -->
     <FavoritesDrawer v-model:visible="showFavoritesDrawer" @view-history="handleViewHistoryFromFavorites" />
@@ -220,26 +190,8 @@
     <!-- Settings Drawer -->
     <SettingsDrawer v-model:visible="showSettingsDrawer" />
 
-    <!-- MCP Drawer -->
-    <McpDrawer v-model:visible="showMcpDrawer" />
-
-    <!-- Skill Library Drawer -->
-    <SkillLibraryDrawer v-model:visible="showSkillLibraryDrawer" :platform="currentChannel || ''" />
-
-    <!-- Prompts Drawer -->
-    <PromptsDrawer v-model:visible="showPromptsDrawer" />
-
     <!-- Speed Test Drawer -->
     <SpeedTestDrawer v-model:visible="showSpeedTestDrawer" />
-
-    <!-- OpenCode Gateway Convert Drawer -->
-    <GatewayConvertDrawer
-      v-if="currentChannel === 'opencode'"
-      v-model:visible="showGatewayConvertDrawer"
-    />
-
-    <!-- Workspace Drawer -->
-    <WorkspaceDrawer v-model:visible="showWorkspaceDrawer" />
 
     <!-- Config Templates Drawer -->
     <ConfigTemplatesDrawer v-model:visible="showConfigTemplatesDrawer" />
@@ -260,31 +212,11 @@
     <n-modal v-model:show="showHelpModal" preset="card" :title="`${APP_NAME} 使用帮助`" style="width: 800px; max-width: 90vw;">
       <div class="help-content">
         <div class="help-section">
-          <h4>[START] 快速开始</h4>
-          <p>{{ APP_NAME }} 是面向 Claude Code、Codex、Gemini 和 OpenCode 的统一 AI 编程工作台，提供会话管理、动态渠道切换、全局搜索与实时监控能力。</p>
-
-          <h5 style="margin: 12px 0 8px 0; font-size: 13px; color: #18a058;">[STAR] 最简单的启动方式：</h5>
-          <div style="background: var(--bg-primary); padding: 12px; border-radius: 6px; margin: 8px 0; border-left: 3px solid #18a058;">
-            <p style="margin: 0; font-family: 'Courier New', monospace; font-size: 13px; font-weight: 600; color: var(--primary-color);">ctx start</p>
-            <p style="margin: 4px 0 0 0; font-size: 12px; color: var(--text-secondary);">• 后台启动所有服务<br/>• 可以关闭终端窗口<br/>• 代理服务保持运行</p>
-          </div>
-
-          <h5 style="margin: 12px 0 8px 0; font-size: 13px; color: #18a058;">[LOG] 日常工作流：</h5>
-          <div style="font-size: 12px; line-height: 1.8; color: var(--text-secondary);">
-            <code style="background: var(--bg-primary); padding: 2px 6px; border-radius: 3px; color: var(--primary-color);">ctx start</code> 启动服务<br/>
-            <code style="background: var(--bg-primary); padding: 2px 6px; border-radius: 3px; color: var(--primary-color);">ctx status</code> 查看状态<br/>
-            <code style="background: var(--bg-primary); padding: 2px 6px; border-radius: 3px; color: var(--primary-color);">ctx logs</code> 查看日志<br/>
-            <code style="background: var(--bg-primary); padding: 2px 6px; border-radius: 3px; color: var(--primary-color);">ctx stop</code> 停止服务
-          </div>
-        </div>
-
-        <div class="help-section">
-          <h4>[AI] 支持的 AI 工具</h4>
-          <ul>
-            <li><strong>Claude Code</strong>：Anthropic 官方命令行工具，支持 Claude 系列模型</li>
-            <li><strong>Codex</strong>：支持 OpenAI GPT 系列和 Claude 模型（通过 OpenAI 兼容格式）</li>
-            <li><strong>Gemini</strong>：支持 Google Gemini 系列模型</li>
-          </ul>
+          <h4>先找回上次的工作</h4>
+          <p>打开「历史会话」，按项目或关键词搜索。选择一条对话，复制续接命令，在对应项目目录运行。查看会话无需启动代理。</p>
+          <p>首页可在「工作台」和「实时监控」之间切换。「实时监控」按平台列出请求统计和实时日志。</p>
+          <p>「渠道管理」用于配置渠道、测速和启停代理。启用代理可能修改 CLI 原生配置；停止服务前先检查连接。到「配置恢复」查看可恢复的变更。</p>
+          <p>使用 <code>ctx ui</code> 前台试用，按 Ctrl+C 退出。需要常驻时用 <code>ctx start</code>。</p>
         </div>
 
         <div class="help-section">
@@ -294,15 +226,15 @@
           <div class="command-list">
             <div class="command-item">
               <code>ctx start</code>
-              <span>后台启动所有服务（推荐）</span>
+              <span>后台启动工作台</span>
             </div>
             <div class="command-item">
               <code>ctx stop</code>
-              <span>停止所有服务</span>
+              <span>停止后台服务</span>
             </div>
             <div class="command-item">
               <code>ctx restart</code>
-              <span>重启所有服务</span>
+              <span>重启后台服务</span>
             </div>
             <div class="command-item">
               <code>ctx status</code>
@@ -368,30 +300,6 @@
         </div>
 
         <div class="help-section">
-          <h4>[TARGET] Web UI 功能</h4>
-          <ul>
-            <li><strong>多类型支持</strong>：统一管理 Claude Code、Codex、Gemini 三种工具的项目和会话</li>
-            <li><strong>项目管理</strong>：查看所有项目，支持拖拽排序、搜索过滤、删除项目</li>
-            <li><strong>会话管理</strong>：查看项目会话列表，支持搜索、Fork、删除、重命名</li>
-            <li><strong>快速启动</strong>：点击会话可直接复制对应 AI 工具启动命令</li>
-            <li><strong>动态切换</strong>：每种工具独立的渠道管理，可在右侧面板快速切换 API 渠道</li>
-            <li><strong>实时日志</strong>：查看各类型代理的实时请求日志、token 消耗和成本统计</li>
-            <li><strong>全局搜索</strong>：使用 <kbd>Cmd/Ctrl</kbd> + <kbd>K</kbd> 在所有项目中搜索对话内容</li>
-          </ul>
-        </div>
-
-        <div class="help-section">
-          <h4>[BOLT] 代理服务与渠道管理</h4>
-          <p>每种 AI 工具都有独立的代理服务和渠道配置：</p>
-          <ul>
-            <li><strong>Claude 代理</strong>：端口 20088，支持 Anthropic API 格式</li>
-            <li><strong>Codex 代理</strong>：端口 20089，支持 OpenAI API 格式（兼容 Claude）</li>
-            <li><strong>Gemini 代理</strong>：端口 20090，支持 Gemini API 格式</li>
-          </ul>
-          <p>在 Dashboard 或各工具详情页，可以添加多个渠道并快速切换，无需修改配置文件或重启工具。</p>
-        </div>
-
-        <div class="help-section">
           <h4>[STAR] 后台启动与开机自启</h4>
 
           <h5 style="margin: 12px 0 8px 0; font-size: 13px; color: #18a058;">后台启动服务</h5>
@@ -434,62 +342,85 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { NTooltip, NSwitch, NSpin, NModal, NIcon, NText, NInput, NButton, NSpace, NDropdown } from 'naive-ui'
-import { ServerOutline, ExtensionPuzzleOutline, MoonOutline, SunnyOutline, SettingsOutline, HomeOutline, BookmarkOutline, ChatboxOutline, WarningOutline, FolderOpenOutline, StatsChartOutline, EllipsisHorizontal } from '@vicons/ionicons5'
-import RightPanel from './RightPanel.vue'
-import RecentSessionsDrawer from './RecentSessionsDrawer.vue'
+import { NTooltip, NSpin, NModal, NIcon, NText, NInput, NButton, NSpace, NDropdown } from 'naive-ui'
+import {
+  ServerOutline, ChatboxOutline, CubeOutline,
+  AddOutline, BookmarkOutline, ChatbubblesOutline, ExtensionPuzzleOutline, FolderOpenOutline,
+  HomeOutline, MenuOutline, MoonOutline, PulseOutline, SettingsOutline,
+  StatsChartOutline, SunnyOutline, TimeOutline, WarningOutline, EllipsisHorizontal, GitNetworkOutline
+} from '@vicons/ionicons5'
 import FavoritesDrawer from './FavoritesDrawer.vue'
 import ChatHistoryDrawer from './ChatHistoryDrawer.vue'
 import SettingsDrawer from './SettingsDrawer.vue'
-import McpDrawer from './McpDrawer.vue'
-import SkillLibraryDrawer from './SkillLibraryDrawer.vue'
-import PromptsDrawer from './PromptsDrawer.vue'
 import SpeedTestDrawer from './SpeedTestDrawer.vue'
-import GatewayConvertDrawer from './GatewayConvertDrawer.vue'
 import SkillsDrawer from './SkillsDrawer.vue'
 import CommandsDrawer from './CommandsDrawer.vue'
 import AgentsDrawer from './AgentsDrawer.vue'
 import PluginsDrawer from './PluginsDrawer.vue'
-import WorkspaceDrawer from './WorkspaceDrawer.vue'
 import ConfigTemplatesDrawer from './ConfigTemplatesDrawer.vue'
 import ConfigExportDrawer from './ConfigExportDrawer.vue'
 import OAuthCredentialsDrawer from './OAuthCredentialsDrawer.vue'
 import HeaderButton from './HeaderButton.vue'
 import EnvConflictModal from './EnvConflictModal.vue'
-import { updateNestedUIConfig } from '../api/ui-config'
 import { checkEnvConflicts } from '../api/env'
 import { getSecurityStatus, verifySecurityPassword } from '../api/security'
 import message from '../utils/message'
 import { useTheme } from '../composables/useTheme'
 import { useGlobalState } from '../composables/useGlobalState'
 import { useFavorites } from '../composables/useFavorites'
-import { useDashboard } from '../composables/useDashboard'
-import { getRoutePlatform } from '../config/platformCatalog'
-import { buildPlatformNavigation } from '../config/platformCatalog'
+import { getRoutePlatform, buildPlatformNavigation } from '../config/platformCatalog'
+import { useUIConfig } from '../composables/useUIConfig'
 import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 
 // 使用主题 composable
 const { isDark, toggleTheme } = useTheme()
 
 // 使用全局状态 composable
-const {
-  getProxyState,
-  startProxy,
-  stopProxy
-} = useGlobalState()
+const { proxyStateByPlatform } = useGlobalState()
 // 使用收藏功能
 const { totalFavorites } = useFavorites()
 
-// 使用 dashboard 聚合数据
-const { dashboardData, isLoading: dashboardLoading, loadDashboard } = useDashboard()
-
 const router = useRouter()
 const route = useRoute()
-const APP_NAME = 'coding-tool-x'
+const APP_NAME = 'Coding Tool X'
+const { uiConfig, updateConfig } = useUIConfig()
+const compact = ref(false)
+const mobileNav = ref(false)
+const pages = [
+  { name: 'workbench', label: '工作台', icon: HomeOutline },
+  { name: 'sessions', label: '历史会话', icon: ChatbubblesOutline },
+  { name: 'connections', label: '渠道管理', icon: GitNetworkOutline },
+  { name: 'workspaces', label: '工作区', icon: FolderOpenOutline },
+  { name: 'monitor', label: '实时监控', icon: PulseOutline },
+  { name: 'analytics', label: '用量分析', icon: StatsChartOutline },
+  { name: 'restore', label: '配置恢复', icon: TimeOutline }
+]
+const canSetHome = computed(() => ['monitor', 'workbench'].includes(route.name) && route.name !== uiConfig.value.startPage)
 
-const moreMenuOptions = [
+async function setHome() {
+  if (await updateConfig('startPage', route.name)) message.success('已设为首页')
+  else message.error('无法保存首页偏好，请重试')
+}
+
+async function openSearch() {
+  if (!['workbench', 'sessions'].includes(route.name)) await router.push({ name: 'sessions' })
+  await nextTick()
+  window.dispatchEvent(new Event('ctx:focus-search'))
+}
+
+function handleSearchKey(event) {
+  if (event.defaultPrevented || route.meta.requiresCli || showPanelAccessAuth.value) return
+  if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches('input, textarea, select'))) return
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    openSearch()
+  }
+}
+
+const moreMenuOptions = computed(() => [
+  ...resourceActions.value,
   { label: '配置模板', key: 'config-templates' },
   { label: '配置导入/导出', key: 'config-export' },
   { label: 'OAuth 凭证', key: 'oauth' },
@@ -497,12 +428,39 @@ const moreMenuOptions = [
   { type: 'divider', key: 'divider-1' },
   { label: '使用帮助', key: 'help' },
   { label: 'GitHub 仓库', key: 'github' }
-]
+])
 
 // 导航状态
 const currentRoute = computed(() => route.name)
-const currentChannel = computed(() => getRoutePlatform(route) || null)
-const { enabledPlatforms } = useEnabledCliPlatforms()
+const currentChannel = computed(() => route.name === 'unavailable' ? null : getRoutePlatform(route) || null)
+const { enabledPlatforms, catalog } = useEnabledCliPlatforms()
+const runningKeys = computed(() => Object.entries(proxyStateByPlatform.value)
+  .filter(([, state]) => state.running)
+  .map(([key]) => key))
+const hiddenRunning = computed(() => runningKeys.value
+  .filter(key => !enabledPlatforms.value.some(item => item.key === key))
+  .map(key => catalog.value.find(item => item.key === key)?.label || key))
+
+function openRunningProxy() {
+  const target = enabledPlatforms.value.find(item => runningKeys.value.includes(item.key))
+  if (!target) {
+    showSettingsDrawer.value = true
+    return
+  }
+  router.push({ name: 'connections', query: { platform: target.key } })
+}
+
+const resourceActions = computed(() => {
+  const platform = catalog?.value.find(p => p.key === currentChannel.value)
+  if (!platform) return []
+  return [
+    { key: 'skills', label: '技能' },
+    { key: 'commands', label: '命令' },
+    { key: 'agents', label: 'Agents' },
+    { key: 'plugins', label: '插件' }
+  ].filter(({ key }) => platform.resourceTypes?.[key] || platform.capabilities?.[key])
+    .map(({ key, label }) => ({ key, label: `${platform.label} · ${label}` }))
+})
 const platformNavigation = computed(() => buildPlatformNavigation(enabledPlatforms.value))
 
 function openPlatform(platform) {
@@ -512,31 +470,10 @@ function openPlatform(platform) {
   return router.push({ name: 'cli-projects', params: { platform: platform.key } })
 }
 const routeViewKey = computed(() => route.path)
-const showChannels = ref(true)
-const showLogs = ref(true)
-
-// 切换到渠道页时关闭 OAuth 凭证抽屉
-watch(currentChannel, (val) => {
-  if (val) {
-    showOAuthCredentialsDrawer.value = false
-  }
-})
-
-// 是否显示右侧面板（首页不显示）
-const shouldShowRightPanel = computed(() => {
-  return currentChannel.value && (showChannels.value || (showLogs.value && effectiveProxyRunning.value))
-})
-
-const showRecentDrawer = ref(false)
 const showFavoritesDrawer = ref(false)
 const showSettingsDrawer = ref(false)
-const showMcpDrawer = ref(false)
-const showSkillLibraryDrawer = ref(false)
-const showPromptsDrawer = ref(false)
 const showSpeedTestDrawer = ref(false)
-const showGatewayConvertDrawer = ref(false)
 const showHelpModal = ref(false)
-const showWorkspaceDrawer = ref(false)
 const showConfigTemplatesDrawer = ref(false)
 const showConfigExportDrawer = ref(false)
 const showOAuthCredentialsDrawer = ref(false)
@@ -658,53 +595,8 @@ function handleEnvNeverRemind() {
 }
 const globalLoading = ref(false) // 全局 loading 状态
 
-// 根据当前平台 key 读取代理状态，不为未知 key 回退到 Claude。
-const effectiveProxyRunning = computed(() => Boolean(
-  getProxyState(currentChannel.value)?.value?.running
-))
-const effectiveProxyLoading = computed(() => Boolean(
-  getProxyState(currentChannel.value)?.value?.loading
-))
-
-function getCurrentProxyState(channelType = currentChannel.value) {
-  return getProxyState(channelType)
-}
-
-// Load panel visibility from server using dashboard API
-async function loadPanelSettings() {
-  try {
-    const data = await loadDashboard()
-    if (data && data.uiConfig) {
-      showChannels.value = data.uiConfig.panelVisibility?.showChannels !== false
-      showLogs.value = data.uiConfig.panelVisibility?.showLogs !== false
-    }
-  } catch (err) {
-    console.error('Failed to load dashboard data:', err)
-  }
-}
-
-// Save panel visibility to server
-async function savePanelSettings() {
-  try {
-    await updateNestedUIConfig('panelVisibility', 'showChannels', showChannels.value)
-    await updateNestedUIConfig('panelVisibility', 'showLogs', showLogs.value)
-  } catch (err) {
-    console.error('Failed to save panel settings:', err)
-  }
-}
-
-// Toggle handlers
-function toggleChannels() {
-  showChannels.value = !showChannels.value
-  savePanelSettings()
-}
-
-function toggleLogs() {
-  showLogs.value = !showLogs.value
-  savePanelSettings()
-}
-
 function goHome() {
+  mobileNav.value = false
   router.push({ name: 'home' })
 }
 
@@ -713,6 +605,8 @@ function openGithub() {
 }
 
 function handleMoreMenuSelect(key) {
+  const resource = { skills: openSkillsDrawer, commands: openCommandsDrawer, agents: openAgentsDrawer, plugins: openPluginsDrawer }[key]
+  if (resource) return resource({ detail: { platform: currentChannel.value } })
   if (key === 'config-templates') {
     showConfigTemplatesDrawer.value = true
     return
@@ -738,64 +632,14 @@ function handleMoreMenuSelect(key) {
   }
 }
 
-// 统一的代理切换处理器（根据当前 channel 路由到正确的代理）
-async function handleProxyToggle(newValue) {
-  const channelType = currentChannel.value
-  if (!channelType) return
-  const proxyState = getCurrentProxyState(channelType)
-  proxyState.value.loading = true
-
-  try {
-    let result
-    if (newValue) {
-      result = await startProxy(channelType)
-    } else {
-      result = await stopProxy(channelType, { refreshChannelsDrawer: true })
-    }
-
-    // 处理结果
-    if (result.success !== false) {
-      if (channelType === 'omp') {
-        message.success(newValue ? 'OMP 动态切换与会话日志观察已启用' : 'OMP 已切换为单渠道直连模式')
-      } else {
-        message.success(newValue ? '代理已启动' : '代理已停止')
-      }
-      // 自动展示/隐藏日志面板
-      if (newValue) {
-        showLogs.value = true
-      }
-      savePanelSettings()
-    } else {
-      message.error(result.error || '操作失败')
-    }
-  } catch (error) {
-    message.error(error.response?.data?.error || error.message || '操作失败')
-  } finally {
-    proxyState.value.loading = false
-  }
-}
-
-// 监听来自 SettingsDrawer 的面板可见性变化
-function handlePanelVisibilityChange(event) {
-  const { showChannels: newShowChannels, showLogs: newShowLogs } = event.detail
-  showChannels.value = newShowChannels
-  showLogs.value = newShowLogs
-}
-
 onMounted(() => {
+  window.addEventListener('keydown', handleSearchKey)
   loadPanelAccessStatus()
-
-  // 加载面板可见性设置
-  loadPanelSettings()
-
-  // 监听面板可见性变化事件
-  window.addEventListener('panel-visibility-change', handlePanelVisibilityChange)
 
   window.addEventListener('open-skills-drawer', openSkillsDrawer)
   window.addEventListener('open-commands-drawer', openCommandsDrawer)
   window.addEventListener('open-agents-drawer', openAgentsDrawer)
   window.addEventListener('open-plugins-drawer', openPluginsDrawer)
-  window.addEventListener('open-gateway-convert-drawer', openGatewayConvertDrawer)
   window.addEventListener('open-oauth-credentials-drawer', openOAuthCredentialsDrawer)
 
   // 检测环境变量冲突
@@ -803,13 +647,12 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleSearchKey)
   // 移除事件监听
-  window.removeEventListener('panel-visibility-change', handlePanelVisibilityChange)
   window.removeEventListener('open-skills-drawer', openSkillsDrawer)
   window.removeEventListener('open-commands-drawer', openCommandsDrawer)
   window.removeEventListener('open-agents-drawer', openAgentsDrawer)
   window.removeEventListener('open-plugins-drawer', openPluginsDrawer)
-  window.removeEventListener('open-gateway-convert-drawer', openGatewayConvertDrawer)
   window.removeEventListener('open-oauth-credentials-drawer', openOAuthCredentialsDrawer)
 })
 
@@ -839,19 +682,6 @@ function openPluginsDrawer(event) {
   showPluginsDrawer.value = true
 }
 
-function openGatewayConvertDrawer() {
-  if (currentChannel.value !== 'opencode') {
-    return
-  }
-  showGatewayConvertDrawer.value = true
-}
-
-watch(() => currentChannel.value, (channel) => {
-  if (channel !== 'opencode' && showGatewayConvertDrawer.value) {
-    showGatewayConvertDrawer.value = false
-  }
-})
-
 // Handle view history from favorites
 function handleViewHistoryFromFavorites({ session, channel }) {
   chatHistorySession.value = session
@@ -866,47 +696,55 @@ function handleViewHistoryFromFavorites({ session, channel }) {
 <style scoped>
 /* ========== 基础布局 ========== */
 .layout {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-rows: 58px minmax(0, 1fr);
   height: 100vh;
+  height: 100dvh;
+  color: var(--text-primary);
   background: var(--bg-primary);
 }
-
-/* ========== 顶部导航栏 ========== */
-.header {
-  height: 74px;
+.sidebar {
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  padding: 0 10px 12px;
+  min-height: 0;
+}
+.sidebar nav { overflow: auto; flex: 1; padding: 12px 0; }
+.sidebar button, .header button {
+  font: inherit;
+  color: var(--text-secondary);
+  background: none;
+  border: 0;
+  border-radius: 8px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 22px;
-  background: var(--gradient-header);
-  border-bottom: 1px solid var(--border-primary);
-  flex-shrink: 0;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.34) inset;
+  gap: 10px;
+  cursor: pointer;
+  padding: 9px 12px;
 }
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
-  border: 1px solid var(--border-primary);
-  box-shadow: 0 14px 34px rgba(15, 23, 29, 0.08);
-}
-
-.more-menu-trigger {
-  display: flex;
-}
-
-.header-divider {
-  width: 1px;
-  height: 24px;
-  background: rgba(149, 167, 175, 0.35);
-  margin: 0 2px;
-}
-
+.sidebar button { width: 100%; margin-bottom: 3px; min-height: 40px; }
+.sidebar button:hover, .header button:hover { background: var(--hover-bg); color: var(--text-primary); }
+.sidebar button[aria-current] { background: var(--active-bg); color: var(--brand-title-color); font-weight: 650; }
+.sidebar button:focus-visible, .header button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.sidebar .brand { height: 58px; padding: 0 8px; text-align: left; }
+.title-group { display: grid; }
+.title-main { font-weight: 700; font-size: 15px; color: var(--text-primary); }
+.title-sub, .section-label { font-size: 11px; color: var(--text-tertiary); }
+.section-label { border-top: 1px solid var(--border-primary); padding: 16px 12px 8px; margin-top: 14px; }
+.logo-image { display: block; width: 26px; height: 26px; }
+.nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header, .header-actions { display: flex; align-items: center; gap: 8px; }
+.header { padding: 0 18px; border-bottom: 1px solid var(--border-primary); }
+.header-actions { margin-left: auto; }
+.header .running { font-size: 12px; color: var(--brand-title-color); }
+.header .set-home { font-size: 12px; }
+.header .mobile-menu, .nav-backdrop { display: none; }
+.header-divider { width: 1px; height: 20px; background: var(--border-primary); }
+.more-menu-trigger { display: flex; }
 /* 环境变量警告 */
 .env-warning-btn {
   display: flex;
@@ -933,131 +771,39 @@ function handleViewHistoryFromFavorites({ session, channel }) {
   color: #f59e0b;
 }
 
-/* ========== Logo 区域 ========== */
-.logo-section {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  cursor: pointer;
-  padding: 8px 14px;
-  border-radius: 18px;
-  margin-left: -8px;
-  transition: background 0.2s;
-}
-
-.logo-section:hover {
-  background: var(--hover-bg);
-}
-
-.logo-wrapper {
-  width: 40px;
-  height: 40px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, rgba(24, 160, 88, 0.18), rgba(24, 160, 88, 0.05));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 10px 24px rgba(15, 23, 29, 0.08);
-}
-
-.logo-image {
-  width: 22px;
-  height: 22px;
-  object-fit: contain;
-}
-
-.title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.title-main {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--brand-title-color);
-  line-height: 1.2;
-}
-
-.title-sub {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-/* ========== 导航标签 ========== */
-.nav-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 28px;
-  padding: 6px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-primary) 86%, transparent);
-  border: 1px solid var(--border-primary);
-  box-shadow: 0 14px 36px rgba(15, 23, 29, 0.08);
-}
-
-.nav-tab {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background 0.2s;
-  position: relative;
-}
-
-.nav-tab:hover {
-  background: var(--hover-bg);
-}
-
-.nav-tab.active {
-  background: var(--primary-color-soft);
-}
-
-.nav-tab.active::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  border: 1px solid rgba(24, 160, 88, 0.22);
-  background: transparent;
-}
-
-.nav-icon {
-  color: var(--text-tertiary);
-}
-
-.nav-tab:hover .nav-icon,
-.nav-tab.active .nav-icon {
-  color: var(--primary-color, #18a058);
-}
-
-.nav-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.nav-tab:hover .nav-label,
-.nav-tab.active .nav-label {
-  color: var(--primary-color, #18a058);
-}
-
-.nav-tab.active .nav-label {
-  font-weight: 600;
-}
-
 /* ========== 主容器 ========== */
 .main-container {
   display: flex;
-  flex: 1;
-  height: calc(100vh - 74px);
+  flex-direction: column;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
+
+.hidden-running {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-height: 30%;
+  overflow: auto;
+}
+.hidden-running button {
+  padding: 6px 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  color: var(--brand-title-color);
+  font: inherit;
+  cursor: pointer;
+}
+.hidden-running button:hover { background: var(--hover-bg); }
+.hidden-running button:focus-visible { outline: 2px solid currentColor; }
 
 .global-loading-overlay {
   position: absolute;
@@ -1072,9 +818,10 @@ function handleViewHistoryFromFavorites({ session, channel }) {
 .left-content {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
+.left-content.scrollable { overflow: auto; }
 
 /* ========== 收藏按钮 ========== */
 .favorites-button-wrapper {
@@ -1229,55 +976,25 @@ function handleViewHistoryFromFavorites({ session, channel }) {
   line-height: 1.6;
 }
 
-/* ========== 响应式样式 ========== */
-.header-actions,
-.nav-tabs {
-  backdrop-filter: blur(14px);
+@media (min-width: 769px) {
+  .compact { grid-template-columns: 64px minmax(0, 1fr); }
+  .compact .nav-label, .compact .title-group, .compact .section-label { display: none; }
+  .compact .sidebar button { justify-content: center; }
 }
-
-[data-theme="dark"] .header {
-  border-bottom-color: rgba(43, 66, 74, 0.92);
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+@media (min-width: 769px) and (max-width: 1100px) {
+  .layout:not(.compact) { grid-template-columns: 156px minmax(0, 1fr); }
+  .title-main { font-size: 12px; }
 }
-
-[data-theme="dark"] .header-actions,
-[data-theme="dark"] .nav-tabs {
-  background: rgba(12, 21, 27, 0.86);
-  border-color: rgba(54, 76, 86, 0.9);
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.26);
-}
-
-[data-theme="dark"] .logo-section:hover {
-  background: rgba(255, 255, 255, 0.05);
-}
-
-@media (max-width: 1024px) {
-  .header { height: 68px; padding: 10px 16px; }
-  .main-container { height: calc(100vh - 68px); }
-  .nav-tabs { margin-left: 16px; padding: 5px 6px; }
-  .title-sub { display: none; }
-}
-
 @media (max-width: 768px) {
-  .header { height: 60px; padding: 8px 12px; }
-  .main-container { height: calc(100vh - 60px); }
-  .logo-wrapper { width: 28px; height: 28px; }
-  .logo-image { width: 18px; height: 18px; }
-  .title-main { font-size: 14px; }
-  .title-sub { display: none; }
-  .nav-tabs { margin-left: 10px; gap: 2px; padding: 4px 5px; }
-  .nav-tab { padding: 6px 10px; gap: 4px; }
-  .nav-label { font-size: 12px; }
-  .header-actions { gap: 2px; }
-}
-
-@media (max-width: 640px) {
-  .header { height: auto; padding: 6px 8px; display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 4px; }
-  .header-actions { grid-column: 1 / -1; justify-self: center; max-width: 100%; box-sizing: border-box; overflow-x: auto; }
-  .main-container { flex: 1; min-height: 0; }
-  .title-group { display: none; }
-  .nav-tabs { margin-left: 8px; min-width: 0; overflow-x: auto; justify-content: flex-start; }
-  .nav-tab { padding: 4px 6px; flex-direction: column; gap: 2px; }
-  .nav-label { font-size: 10px; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { display: none; }
+  .sidebar.opened { display: flex; position: fixed; inset: 0 auto 0 0; width: 216px; z-index: 1002; }
+  .nav-backdrop { display: block; position: fixed; inset: 0; background: #0005; z-index: 1001; border: none; }
+  .header .mobile-menu { display: flex; }
+  .header { padding: 0 6px; gap: 2px; }
+  .header-actions { gap: 0; }
+  .header button { padding: 8px 6px; gap: 4px; }
+  .header-divider, .sidebar .collapse-nav { display: none; }
+  .header .running { display: none; }
 }
 </style>

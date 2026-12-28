@@ -3,6 +3,7 @@
     v-model:show="visible"
     preset="card"
     :title="tool?.name || '测试工具'"
+    :aria-label="tool?.name || '测试工具'"
     style="width: 700px; max-width: 90vw;"
     :segmented="{
       content: 'soft',

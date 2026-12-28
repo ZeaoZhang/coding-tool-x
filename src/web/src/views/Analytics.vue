@@ -81,23 +81,31 @@
       </div>
     </div>
 
+    <div class="source-note" role="status">
+      来源：CTX 本地用量记录（代理请求、OMP 会话观察），不代表全部 CLI 历史。
+      费用按已记录的用量和模型价格估算，缺价可能少计，不等同账单。
+      <div v-if="sample">{{ sample.range }}（UTC+8） · 读取时间 {{ sample.time }}</div>
+      <div v-else-if="!loading">数据未采集或读取失败。<n-button text @click="fetchData">重试</n-button></div>
+    </div>
+
     <!-- Loading -->
     <div v-if="loading" class="loading-overlay">
       <n-spin size="medium" />
     </div>
 
     <!-- Summary cards -->
-    <div class="summary-cards">
+    <div v-if="sample && !hasRecords" class="source-note">本期没有用量记录，无法判断是否已接入。</div>
+    <div v-if="sample && hasRecords" class="summary-cards">
       <div class="summary-card">
         <div class="summary-label">总 Token</div>
         <div class="summary-value">{{ formatTokens(summaryStats.tokens) }}</div>
       </div>
       <div class="summary-card">
-        <div class="summary-label">总费用</div>
-        <div class="summary-value">{{ formatCost(summaryStats.cost) }}</div>
+        <div class="summary-label">估算费用</div>
+        <div class="summary-value">{{ summaryStats.cost === 0 && summaryStats.requests > 0 ? '零费用或价格未知' : formatCost(summaryStats.cost) }}</div>
       </div>
       <div class="summary-card">
-        <div class="summary-label">总请求数</div>
+        <div class="summary-label">用量记录数</div>
         <div class="summary-value">{{ summaryStats.requests.toLocaleString() }}</div>
       </div>
       <div class="summary-card">
@@ -174,6 +182,9 @@ const chartType = ref('bar')
 const isFullscreen = ref(false)
 const trendData = ref({ labels: [], series: [], totals: {} })
 const allMetricsTotals = ref({ tokens: 0, cost: 0, requests: 0 })
+const sample = ref(null)
+const hasRecords = ref(false)
+let requestId = 0
 
 // Filter state
 const filterToolType = ref(null)
@@ -312,6 +323,8 @@ function getGranularity(startDate, endDate) {
 }
 
 async function fetchData() {
+  const id = ++requestId
+  sample.value = null
   const { startDate, endDate } = getDateRange()
   const { granularity, step } = getGranularity(startDate, endDate)
   loading.value = true
@@ -332,6 +345,7 @@ async function fetchData() {
       needCost ? getTrendStatistics({ ...params, metric: 'cost' }) : Promise.resolve(null),
       needRequests ? getTrendStatistics({ ...params, metric: 'requests' }) : Promise.resolve(null),
     ])
+    if (id !== requestId) return
     const normalizeTrendResult = (result) => {
       const labels = Array.isArray(result?.labels) ? result.labels : []
       const labelCount = labels.length
@@ -353,6 +367,8 @@ async function fetchData() {
     const normalizedRequests = normalizeTrendResult(needRequests ? requestsResult : normalizedMain)
 
     trendData.value = normalizedMain
+    hasRecords.value = normalizedRequests.series.length > 0
+    sample.value = { range: `${startDate} 至 ${endDate}`, time: new Date().toLocaleString('zh-CN') }
     const sumSeries = (r) => (r.series || []).reduce((sum, s) => sum + (s.data || []).reduce((a, b) => a + (Number.isFinite(Number(b)) ? Number(b) : 0), 0), 0)
     allMetricsTotals.value = {
       tokens: sumSeries(metric.value === 'tokens' ? normalizedMain : normalizedTokens),
@@ -360,11 +376,12 @@ async function fetchData() {
       requests: sumSeries(metric.value === 'requests' ? normalizedMain : normalizedRequests),
     }
   } catch (err) {
+    if (id !== requestId) return
     console.error('Failed to fetch trend statistics:', err)
     message.error('加载统计数据失败，请稍后重试')
     trendData.value = { labels: [], series: [], totals: {} }
   } finally {
-    loading.value = false
+    if (id === requestId) loading.value = false
   }
 }
 
@@ -565,6 +582,12 @@ function handleExport(key) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.source-note {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.7;
 }
 
 /* Header */

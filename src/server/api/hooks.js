@@ -1,11 +1,19 @@
 const express = require('express');
 const router = express.Router();
 const notificationHooks = require('../../platforms/notification-hooks');
-const { createSameOriginGuard, isLoopbackRequest } = require('../services/network-access');
+const { createSameOriginGuard, isLoopbackRequest, isRemoteMutationAllowedByEnv } = require('../services/network-access');
 
 router.use(createSameOriginGuard({
   message: '禁止跨站访问通知配置接口'
 }));
+
+router.use((req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  if (!isLoopbackRequest(req) && !isRemoteMutationAllowedByEnv()) {
+    return res.status(403).json({ error: '请在本机访问通知配置。' });
+  }
+  next();
+});
 
 router.get('/', (req, res) => {
   try {
@@ -13,6 +21,14 @@ router.get('/', (req, res) => {
   } catch (error) {
     console.error('Error getting notification hook settings:', error);
     res.status(error.statusCode || 500).json({ error: error.message });
+  }
+});
+
+router.post('/preview', (req, res) => {
+  try {
+    res.json(notificationHooks.previewNotificationSettings(req.body || {}));
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : '无法预览通知设置。' });
   }
 });
 
@@ -24,7 +40,6 @@ router.post('/', (req, res) => {
       message: '通知设置已保存'
     });
   } catch (error) {
-    console.error('Error saving notification hook settings:', error);
     res.status(error.statusCode || 500).json({ error: error.message });
   }
 });

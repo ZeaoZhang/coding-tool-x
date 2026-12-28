@@ -24,15 +24,9 @@ build/
 
 # Project-native instructions and Skills may be committed; local settings stay ignored
 .claude/
-!.claude/
-.claude/*
-!.claude/skills/
-!.claude/skills/**
-!.agents/
-!.agents/skills/
-!.agents/skills/**
-!CLAUDE.md
-!AGENTS.md
+.agents/
+CLAUDE.md
+AGENTS.md
 .claude/settings.local.json
 .ctx-control.local.json
 
@@ -44,4 +38,7 @@ build/
 .opencode/opencode.jsonc
 .omp/mcp.json
 .cursor/
+reference/
 
+# Local Superpowers workspace data
+.superpowers/

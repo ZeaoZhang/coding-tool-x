@@ -1,93 +1,93 @@
 <template>
-  <n-drawer v-model:show="visible" :width="drawerWidth" placement="right" :show-mask="true">
-    <n-drawer-content closable :native-scrollbar="false">
-      <template #header>
-        <div class="drawer-header">
-          <div class="server-info">
-            <n-icon :size="20" class="server-icon">
-              <ExtensionPuzzleOutline />
-            </n-icon>
-            <div class="server-details">
-              <span class="server-name">{{ server?.name || server?.id }}</span>
-              <div class="server-meta">
-                <n-tag v-if="server?.server?.type" size="tiny" :bordered="false" type="info">
-                  {{ server.server.type }}
-                </n-tag>
-                <span
-                  v-if="server?.status"
-                  class="status-dot"
-                  :class="{
-                    online: server.status === 'online',
-                    error: server.status === 'error'
-                  }"
-                ></span>
-              </div>
-            </div>
+  <n-modal
+    v-model:show="visible"
+    preset="card"
+    :aria-label="`${server?.name || server?.id} 服务器详情`"
+    style="width: 680px; max-width: 94vw;"
+  >
+    <template #header>
+      <div class="server-info">
+        <n-icon :size="20" class="server-icon">
+          <ExtensionPuzzleOutline />
+        </n-icon>
+        <div class="server-details">
+          <span class="server-name">{{ server?.name || server?.id }}</span>
+          <div class="server-meta">
+            <n-tag v-if="server?.server?.type" size="tiny" :bordered="false" type="info">
+              {{ server.server.type }}
+            </n-tag>
+            <span
+              v-if="server?.status"
+              class="status-dot"
+              :class="{
+                online: server.status === 'online',
+                error: server.status === 'error'
+              }"
+            ></span>
           </div>
         </div>
-      </template>
-
-      <div class="drawer-body">
-        <n-tabs type="line" animated>
-          <n-tab-pane name="tools" tab="工具列表">
-            <n-spin :show="loading">
-              <!-- Tools list -->
-              <div v-if="!loading && tools.length > 0" class="tools-container">
-                <div class="tools-stats">
-                  <span class="stats-text">共 {{ tools.length }} 个工具</span>
-                  <span v-if="fetchDuration" class="stats-duration">
-                    耗时 {{ fetchDuration }}ms
-                  </span>
-                </div>
-
-                <n-collapse
-                  arrow-placement="right"
-                  :default-expanded-names="[]"
-                >
-                  <n-collapse-item
-                    v-for="(tool, index) in tools"
-                    :key="tool.name"
-                    :name="index"
-                  >
-                    <template #header>
-                      <div class="collapse-header">
-                        <span class="tool-index">{{ index + 1 }}</span>
-                        <span class="tool-title">{{ tool.name }}</span>
-                      </div>
-                    </template>
-
-                    <McpToolCard
-                      :tool="tool"
-                      @test="openTestModal(tool)"
-                    />
-                  </n-collapse-item>
-                </n-collapse>
-              </div>
-
-              <!-- Empty state -->
-              <div v-else-if="!loading && tools.length === 0" class="empty-state">
-                <n-icon :size="48" class="empty-icon">
-                  <ConstructOutline />
-                </n-icon>
-                <p class="empty-title">该服务器未提供工具</p>
-                <p class="empty-desc">此 MCP 服务器没有注册任何可用工具</p>
-              </div>
-
-              <!-- Error state -->
-              <div v-if="error" class="error-state">
-                <n-alert type="error" :bordered="false">
-                  <template #icon>
-                    <n-icon><AlertCircleOutline /></n-icon>
-                  </template>
-                  {{ error }}
-                </n-alert>
-              </div>
-            </n-spin>
-          </n-tab-pane>
-        </n-tabs>
       </div>
-    </n-drawer-content>
-  </n-drawer>
+    </template>
+
+    <section class="detail-body" aria-label="工具列表" :aria-busy="loading">
+      <h2>工具列表</h2>
+      <n-spin :show="loading">
+        <div v-if="!loading && tools.length > 0" class="tools-container">
+          <div class="tools-stats">
+            <span class="stats-text">共 {{ tools.length }} 个工具</span>
+            <span v-if="fetchDuration" class="stats-duration">
+              耗时 {{ fetchDuration }}ms
+            </span>
+          </div>
+
+          <n-collapse
+            arrow-placement="right"
+            :default-expanded-names="[]"
+          >
+            <n-collapse-item
+              v-for="(tool, index) in tools"
+              :key="tool.name"
+              :name="index"
+            >
+              <template #header="{ collapsed }">
+                <button type="button" class="collapse-header" :aria-expanded="!collapsed">
+                  <span class="tool-index">{{ index + 1 }}</span>
+                  <span class="tool-title">{{ tool.name }}</span>
+                </button>
+              </template>
+
+              <McpToolCard
+                :tool="tool"
+                @test="openTestModal(tool)"
+              />
+            </n-collapse-item>
+          </n-collapse>
+        </div>
+
+        <div v-else-if="!loading && !error" class="empty-state">
+          <n-icon :size="48" class="empty-icon">
+            <ConstructOutline />
+          </n-icon>
+          <p class="empty-title">该服务器未提供工具</p>
+          <p class="empty-desc">此 MCP 服务器没有注册任何可用工具</p>
+        </div>
+
+        <div v-if="error" class="error-state" role="alert">
+          <n-alert type="error" :bordered="false">
+            <template #icon>
+              <n-icon><AlertCircleOutline /></n-icon>
+            </template>
+            {{ error }}
+          </n-alert>
+        </div>
+      </n-spin>
+    </section>
+    <template #footer>
+      <div class="modal-footer">
+        <n-button @click="visible = false">关闭</n-button>
+      </div>
+    </template>
+  </n-modal>
 
   <!-- Tool test modal -->
   <McpToolTestModal
@@ -100,7 +100,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import {
-  NDrawer, NDrawerContent, NIcon, NTag, NTabs, NTabPane,
+  NModal, NButton, NIcon, NTag,
   NSpin, NCollapse, NCollapseItem, NAlert
 } from 'naive-ui'
 import {
@@ -109,11 +109,8 @@ import {
 import { getServerTools } from '../api/mcp'
 import message from '../utils/message'
 import { resolveMcpErrorMessage, showMcpError } from '../utils/mcp-error'
-import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
 import McpToolCard from './McpToolCard.vue'
 import McpToolTestModal from './McpToolTestModal.vue'
-
-const { drawerWidth } = useResponsiveDrawer(600)
 
 const props = defineProps({
   visible: {
@@ -142,9 +139,14 @@ const fetchDuration = ref(0)
 const testModalVisible = ref(false)
 const selectedTool = ref(null)
 
-// Load tools when drawer opens
-async function loadTools() {
-  if (!props.server?.id) return
+watch(() => visible.value && props.server?.id, async (id, _, onCleanup) => {
+  if (!id) {
+    testModalVisible.value = false
+    return
+  }
+  // Ignore outstanding requests after closing or switching servers.
+  let active = true
+  onCleanup(() => { active = false })
 
   loading.value = true
   error.value = ''
@@ -152,7 +154,8 @@ async function loadTools() {
   fetchDuration.value = 0
 
   try {
-    const result = await getServerTools(props.server.id)
+    const result = await getServerTools(id)
+    if (!active) return
 
     if (result.success) {
       tools.value = result.tools || []
@@ -162,36 +165,26 @@ async function loadTools() {
       showMcpError(message, result, '获取工具列表失败', `${props.server?.name || props.server?.id}: `)
     }
   } catch (err) {
+    if (!active) return
     console.error('Failed to load tools:', err)
     error.value = resolveMcpErrorMessage(err, '连接服务器失败')
     showMcpError(message, err, '获取工具列表失败', `${props.server?.name || props.server?.id}: `)
   } finally {
-    loading.value = false
+    if (active) loading.value = false
   }
-}
+}, { immediate: true })
 
 // Open test modal
 function openTestModal(tool) {
   selectedTool.value = tool
   testModalVisible.value = true
 }
-
-// Watch drawer open
-watch(() => props.visible, (val) => {
-  if (val && props.server) {
-    loadTools()
-  } else {
-    // Reset state when closed
-    tools.value = []
-    error.value = ''
-    fetchDuration.value = 0
-  }
-})
 </script>
 
 <style scoped>
-.drawer-header {
-  width: 100%;
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .server-info {
@@ -244,8 +237,16 @@ watch(() => props.visible, (val) => {
   box-shadow: 0 0 6px rgba(245, 108, 108, 0.5);
 }
 
-.drawer-body {
-  height: 100%;
+.detail-body {
+  min-height: 140px;
+  max-height: min(68vh, calc(100dvh - 170px));
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: 15px;
+  margin: 0 0 12px;
 }
 
 .tools-container {
@@ -280,11 +281,22 @@ watch(() => props.visible, (val) => {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 48px;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.collapse-header:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
 }
 
 .tool-index {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: 20px;
@@ -344,14 +356,6 @@ watch(() => props.visible, (val) => {
 }
 
 /* Naive UI overrides */
-:deep(.n-tabs) {
-  height: 100%;
-}
-
-:deep(.n-tabs-pane-wrapper) {
-  padding-top: 16px;
-}
-
 :deep(.n-collapse) {
   background: transparent;
 }

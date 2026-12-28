@@ -11,6 +11,7 @@ const PUBLIC_FIELDS = Object.freeze([
   'iconToken',
   'color',
   'defaultVisible',
+  'enabled',
   'promptLabel',
   'resourceTypes'
 ]);

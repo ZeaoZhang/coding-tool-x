@@ -3,7 +3,7 @@
       <!-- Fixed Header -->
       <div class="header">
       <div class="title-bar">
-        <n-button size="small" @click="goBack" class="back-button">
+        <n-button size="small" aria-label="返回项目列表" @click="goBack" class="back-button">
           <template #icon>
             <n-icon size="18"><ArrowBackOutline /></n-icon>
           </template>
@@ -12,7 +12,7 @@
         <div class="title-section">
           <div class="title-with-count">
             <n-h2>{{ projectDisplayName }}</n-h2>
-            <n-text depth="3" class="session-count">({{ store.sessions.length }} 个对话)</n-text>
+            <n-text depth="3" class="session-count">{{ currentChannel }} · {{ store.sessions.length }} 个会话</n-text>
             <n-tag size="small" :bordered="false" type="info" class="total-size-tag">
               {{ formatSize(store.totalSize) }}
             </n-tag>
@@ -37,14 +37,14 @@
                   <template #icon>
                     <n-icon><TrashOutline /></n-icon>
                   </template>
-                  删除
+                  永久删除
                 </n-button>
                 <n-button size="small" :disabled="batchDeleting" @click="exitSelectionMode">
                   完成
                 </n-button>
               </template>
               <template v-else>
-                <n-button size="small" type="error" secondary @click="enterSelectionMode">
+                <n-button v-if="supportsActions" size="small" type="error" secondary @click="enterSelectionMode">
                   <template #icon>
                     <n-icon><TrashOutline /></n-icon>
                   </template>
@@ -68,17 +68,17 @@
         <!-- Search Bar -->
         <n-input
           v-model:value="searchQuery"
-          placeholder="搜索会话..."
+          :disabled="selectionMode"
+          placeholder="搜索当前项目 · ⌘ / Ctrl K"
           clearable
           class="search-input"
-          @keyup.enter="handleSearch"
-          :disabled="searching"
+          @keydown.enter="handleSearch"
         >
           <template #prefix>
             <n-icon><SearchOutline /></n-icon>
           </template>
           <template #suffix>
-            <n-button text @click="handleSearch" :disabled="!searchQuery || searching" :loading="searching">
+            <n-button text @click="handleSearch">
               搜索
             </n-button>
           </template>
@@ -88,6 +88,10 @@
 
     <!-- Scrollable Content -->
     <div class="content" ref="contentEl">
+      <n-alert v-if="store.sessions.length && store.sessionsUsingFallback" type="warning">
+        正在显示缓存会话。<span v-if="store.sessionsMeta?.generatedAt">缓存更新于 {{ new Date(store.sessionsMeta.generatedAt).toLocaleString('zh-CN') }}</span>
+        <n-button text @click="reload">重试</n-button>
+      </n-alert>
       <!-- Loading -->
       <div v-if="store.loading && store.sessions.length === 0 && !store.sessionsPending" class="loading-container">
         <n-spin size="large">
@@ -108,16 +112,18 @@
       <!-- Error -->
       <n-alert v-else-if="store.error && store.sessions.length === 0" type="error" title="加载失败" style="margin-bottom: 16px;">
         {{ store.error }}
+        <n-button text @click="reload">重试</n-button>
       </n-alert>
 
       <!-- Sessions List with Draggable -->
     <draggable
       v-else-if="filteredSessions.length > 0"
-      v-model="orderedSessions"
+      :model-value="filteredSessions"
+      @update:model-value="orderedSessions = $event"
       item-key="sessionId"
       class="sessions-list"
       handle=".drag-handle"
-      :disabled="selectionMode || batchDeleting"
+      :disabled="selectionMode || batchDeleting || Boolean(searchQuery)"
       v-bind="dragOptions"
       ghost-class="ghost"
       chosen-class="chosen"
@@ -131,18 +137,18 @@
             'session-item-selected': isSessionSelected(session.sessionId),
             'session-item-selection-mode': selectionMode
           }"
-          @mouseenter="hoveredSession = session.sessionId"
-          @mouseleave="hoveredSession = null"
+          tabindex="0"
+          @keydown.enter.self="handleSessionClick(session)"
           @click="handleSessionClick(session)"
         >
           <!-- Drag Handle -->
-          <div v-if="!selectionMode" class="drag-handle">
+          <div v-if="!selectionMode && !searchQuery" class="drag-handle">
             <n-icon size="16" color="#999">
               <ReorderThreeOutline />
             </n-icon>
           </div>
 
-          <div v-else class="selection-checkbox" @click.stop>
+          <div v-else-if="selectionMode" class="selection-checkbox" @click.stop>
             <n-checkbox
               :checked="isSessionSelected(session.sessionId)"
               @update:checked="toggleSessionSelection(session.sessionId, $event)"
@@ -160,9 +166,7 @@
             <div class="session-info">
               <div class="session-header">
                 <div class="session-title-row">
-                  <span class="session-title">
-                    {{ session.alias ? `${session.alias} (${session.sessionId.substring(0, 8)})` : session.sessionId }}
-                  </span>
+                  <span class="session-title">{{ session.alias || session.title || session.summary || session.sessionId }}</span>
                   <n-tooltip v-if="session.forkedFrom" placement="top">
                     <template #trigger>
                       <n-tag size="small" type="warning" :bordered="false" style="margin-left: 8px; cursor: help;">
@@ -187,7 +191,7 @@
                 {{ truncateText(session.firstMessage, 80) }}
               </n-text>
               <n-text depth="3" class="session-message session-message-empty" v-else-if="!session.gitBranch && !session.summary">
-                暂未读取到对话内容
+                暂未读取到会话内容
               </n-text>
             </div>
           </div>
@@ -207,17 +211,6 @@
             <!-- 下部：操作按钮 -->
             <div v-if="!selectionMode" class="session-actions">
               <n-space>
-                <n-button
-                  v-show="hoveredSession === session.sessionId"
-                  size="small"
-                  type="error"
-                  @click.stop="handleDelete(session.sessionId)"
-                >
-                  <template #icon>
-                    <n-icon><TrashOutline /></n-icon>
-                  </template>
-                  删除
-                </n-button>
                 <n-button size="small" @click.stop="handleSetAlias(session)">
                   <template #icon>
                     <n-icon><CreateOutline /></n-icon>
@@ -237,17 +230,17 @@
                   </template>
                   {{ isFavorite(currentChannel, effectiveProjectName, session.sessionId) ? '已收藏' : '收藏' }}
                 </n-button>
-                <n-button v-if="currentChannel !== 'opencode'" size="small" @click.stop="handleFork(session.sessionId)">
+                <n-button v-if="supportsActions && currentChannel !== 'opencode'" size="small" @click.stop="handleFork(session.sessionId)">
                   <template #icon>
                     <n-icon><GitBranchOutline /></n-icon>
                   </template>
                   Fork
                 </n-button>
-                <n-button size="small" type="primary" @click.stop="handleLaunchTerminal(session.sessionId)">
+                <n-button v-if="supportsActions" size="small" type="primary" @click.stop="handleLaunchTerminal(session.sessionId)">
                   <template #icon>
                     <n-icon><TerminalOutline /></n-icon>
                   </template>
-                  使用对话
+                  复制续接命令
                 </n-button>
               </n-space>
             </div>
@@ -259,11 +252,15 @@
       <!-- Empty State -->
       <n-empty
         v-else
-        description="没有找到会话"
+        :description="searchQuery ? '当前项目没有匹配的标题或别名' : '没有找到会话'"
         style="margin-top: 60px;"
       >
         <template #icon>
           <n-icon><DocumentTextOutline /></n-icon>
+        </template>
+        <template #extra>
+          <n-button v-if="searchQuery" @click="handleSearch">搜索正文或扩大范围</n-button>
+          <n-button v-else @click="reload">重新扫描</n-button>
         </template>
       </n-empty>
     </div>
@@ -283,7 +280,7 @@
       </template>
     </n-modal>
 
-    <n-modal v-model:show="showForkDialog" preset="dialog" title="Fork 对话">
+    <n-modal v-model:show="showForkDialog" preset="dialog" title="Fork 会话">
       <n-space vertical :size="14">
         <n-text depth="3">
           可选择保留到第几条用户消息所在轮次；会包含这条消息后 AI 的完整输出。
@@ -311,39 +308,7 @@
       </template>
     </n-modal>
 
-    <!-- Search Results Dialog -->
-    <n-modal v-model:show="showSearchResults" preset="card" title="搜索结果" style="width: 1200px;">
-      <div v-if="searchResults" style="max-height: 70vh; overflow-y: auto;">
-        <n-alert type="info" style="margin-bottom: 16px;">
-          关键词 "{{ searchResults.keyword }}" 共找到 {{ searchResults.totalMatches }} 处匹配
-        </n-alert>
-
-        <div v-for="session in searchResults.sessions" :key="session.sessionId" class="search-result-item">
-          <div class="search-result-header">
-            <div class="search-result-title">
-              <n-text strong>
-                {{ session.alias ? `${session.alias} (${session.sessionId.substring(0, 8)})` : session.sessionId.substring(0, 8) }}
-              </n-text>
-              <n-tag size="small" :bordered="false">{{ session.matchCount }} 个匹配</n-tag>
-            </div>
-            <n-button size="small" type="primary" @click="handleLaunchTerminal(session.sessionId)">
-              <template #icon>
-                <n-icon><TerminalOutline /></n-icon>
-              </template>
-              使用对话
-            </n-button>
-          </div>
-          <div v-for="(match, idx) in session.matches" :key="idx" class="search-match">
-            <n-tag size="tiny" :type="match.role === 'user' ? 'info' : 'success'" :bordered="false">
-              {{ match.role === 'user' ? '用户' : '助手' }}
-            </n-tag>
-            <n-text depth="3" class="search-match-text" v-html="highlightKeyword(match.context, searchResults.keyword)"></n-text>
-          </div>
-        </div>
-
-        <n-empty v-if="searchResults.sessions.length === 0" description="没有找到匹配的内容" />
-      </div>
-    </n-modal>
+    <ScopedSessionSearch ref="scopedSearch" :platform="currentChannel" :query="searchQuery" :project="searchProject" />
 
     <!-- Chat History Drawer -->
     <ChatHistoryDrawer
@@ -383,7 +348,9 @@ import draggable from 'vuedraggable'
 import { useSessionsStore } from '../stores/sessions'
 import { useFavorites } from '../composables/useFavorites'
 import message, { dialog } from '../utils/message'
-import { searchSessions as searchSessionsApi, copySessionLaunchCommand, getSessionOutline } from '../api/sessions'
+import { copySessionLaunchCommand, getSessionOutline } from '../api/sessions'
+import { usesLegacyPlatformApi } from '../api/platforms'
+import ScopedSessionSearch from '../components/workbench/ScopedSessionSearch.vue'
 import { getRoutePlatform } from '../config/platformCatalog'
 import ChatHistoryDrawer from '../components/ChatHistoryDrawer.vue'
 import ProjectConfigDrawer from '../components/ProjectConfigDrawer.vue'
@@ -410,13 +377,11 @@ const FULL_FORK_POINT = '__full__'
 const showAliasDialog = ref(false)
 const editingSession = ref(null)
 const editingAlias = ref('')
-const hoveredSession = ref(null)
+const scopedSearch = ref(null)
+const supportsActions = computed(() => usesLegacyPlatformApi(currentChannel.value))
 const orderedSessions = ref([])
-const searchResults = ref(null)
-const showSearchResults = ref(false)
 const showProjectConfig = ref(false)
 const contentEl = ref(null)
-const searching = ref(false)
 const selectionMode = ref(false)
 const selectedSessionIds = ref([])
 const batchDeleting = ref(false)
@@ -443,15 +408,16 @@ const dragOptions = {
   scroll: true
 }
 
-// Project display name (使用后端解析的名称)
+const currentProject = computed(() => store.projects.find(p => p.name === effectiveProjectName.value))
 const projectDisplayName = computed(() => {
-  return store.currentProjectInfo?.displayName || props.projectName
+  return store.currentProjectInfo?.displayName || currentProject.value?.displayName || props.projectName
 })
 
 // Full project path (使用后端解析的路径)
 const displayProjectPath = computed(() => {
-  return store.currentProjectInfo?.fullPath || effectiveProjectName.value
+  return store.currentProjectInfo?.fullPath || currentProject.value?.fullPath || ''
 })
+const searchProject = computed(() => ({ name: effectiveProjectName.value, displayName: projectDisplayName.value, fullPath: displayProjectPath.value }))
 
 const selectedSessionSet = computed(() => new Set(selectedSessionIds.value))
 const selectedCount = computed(() => selectedSessionIds.value.length)
@@ -517,6 +483,9 @@ const filteredSessions = computed(() => {
   return orderedSessions.value.filter(session => {
     return (
       session.sessionId.toLowerCase().includes(query) ||
+      (session.title && session.title.toLowerCase().includes(query)) ||
+      (session.summary && session.summary.toLowerCase().includes(query)) ||
+      displayProjectPath.value.toLowerCase().includes(query) ||
       (session.alias && session.alias.toLowerCase().includes(query)) ||
       (session.firstMessage && session.firstMessage.toLowerCase().includes(query)) ||
       (session.gitBranch && session.gitBranch.toLowerCase().includes(query))
@@ -531,20 +500,12 @@ function goBack() {
   })
 }
 
-async function handleSearch() {
-  if (!searchQuery.value) return
+function handleSearch(event) {
+  if (!event?.isComposing) scopedSearch.value.open()
+}
 
-  searching.value = true
-  try {
-    // 增加上下文长度到 35 (15 + 20)
-    const data = await searchSessionsApi(effectiveProjectName.value, searchQuery.value, 35, currentChannel.value)
-    searchResults.value = data
-    showSearchResults.value = true
-  } catch (err) {
-    message.error('搜索失败: ' + err.message)
-  } finally {
-    searching.value = false
-  }
+function reload() {
+  loadSessions({ force: true, fresh: true })
 }
 
 async function handleDragEnd() {
@@ -554,13 +515,12 @@ async function handleDragEnd() {
 
 function enterSelectionMode() {
   selectionMode.value = true
-  hoveredSession.value = null
+  searchQuery.value = ''
 }
 
 function exitSelectionMode() {
   selectionMode.value = false
   selectedSessionIds.value = []
-  hoveredSession.value = null
 }
 
 function isSessionSelected(sessionId) {
@@ -588,6 +548,10 @@ function handleToggleSelectAll(checked) {
 function handleSessionClick(session) {
   if (selectionMode.value) {
     toggleSessionSelection(session.sessionId)
+    return
+  }
+  if (!supportsActions.value) {
+    message.warning('该平台暂不支持查看会话原文。')
     return
   }
   handleViewChatHistory(session)
@@ -722,28 +686,10 @@ async function handleLaunchTerminal(sessionId) {
       message.warning('自动复制失败，已弹出手动复制框')
       return
     }
-    message.success('启动命令已复制到剪贴板')
+    message.success(displayProjectPath.value ? `续接命令已复制，请在 ${displayProjectPath.value} 执行` : '续接命令已复制，目录未知，请先切换到原项目位置。')
   } catch (err) {
     message.error('复制失败: ' + err.message)
   }
-}
-
-function handleDelete(sessionId) {
-  dialog.warning({
-    title: '删除会话',
-    content: '确定要删除这个会话吗？此操作不可恢复！',
-    positiveText: '确定删除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        await store.deleteSession(sessionId)
-        syncDeletedSessionState([sessionId])
-        message.success('会话已删除')
-      } catch (err) {
-        message.error('删除失败: ' + err.message)
-      }
-    }
-  })
 }
 
 function handleBatchDelete() {
@@ -754,13 +700,20 @@ function handleBatchDelete() {
 
   const deletingIds = [...selectedSessionIds.value]
   dialog.warning({
-    title: '批量删除会话',
+    title: '永久删除会话',
     content: `确定要删除选中的 ${deletingIds.length} 个会话吗？此操作不可恢复！`,
-    positiveText: '确定删除',
+    positiveText: '永久删除',
     negativeText: '取消',
     onPositiveClick: async () => {
       batchDeleting.value = true
       try {
+        if (deletingIds.length === 1) {
+          await store.deleteSession(deletingIds[0])
+          syncDeletedSessionState(deletingIds)
+          message.success('会话已删除')
+          exitSelectionMode()
+          return
+        }
         const result = await store.deleteSessions(deletingIds)
         syncDeletedSessionState(result.deletedSessionIds)
 
@@ -776,6 +729,8 @@ function handleBatchDelete() {
         } else {
           message.error(`删除失败: ${result.failed[0].error.message}`)
         }
+      } catch (err) {
+        message.error('删除失败: ' + err.message)
       } finally {
         batchDeleting.value = false
       }
@@ -790,7 +745,7 @@ async function handleToggleFavorite(session) {
 
   try {
     if (favorited) {
-      await removeFavorite(channel, effectiveProjectName.value, session.sessionId)
+      if (!await removeFavorite(channel, effectiveProjectName.value, session.sessionId)) throw new Error('取消收藏失败')
       message.success('已取消收藏')
     } else {
       const sessionData = {
@@ -805,7 +760,7 @@ async function handleToggleFavorite(session) {
         gitBranch: session.gitBranch || '',
         forkedFrom: session.forkedFrom || ''
       }
-      await addFavorite(channel, sessionData)
+      if (!await addFavorite(channel, sessionData)) throw new Error('添加收藏失败')
       message.success('已添加到收藏')
     }
   } catch (err) {
@@ -825,13 +780,6 @@ function formatSize(bytes) {
   if (bytes < k) return bytes + ' B'
   if (bytes < k * k) return (bytes / k).toFixed(1) + ' KB'
   return (bytes / k / k).toFixed(1) + ' MB'
-}
-
-// 高亮关键字
-function highlightKeyword(text, keyword) {
-  if (!keyword || !text) return text
-  const regex = new RegExp(`(${keyword})`, 'gi')
-  return text.replace(regex, '<mark style="background-color: #ffd700; padding: 2px 4px; border-radius: 2px; font-weight: 600;">$1</mark>')
 }
 
 // 截断文本
@@ -880,6 +828,8 @@ function handleWindowFocus() {
 
 // 监听 channel 变化
 watch([currentChannel, () => props.projectName], ([newChannel]) => {
+  searchQuery.value = ''
+  showChatHistory.value = false
   showProjectConfig.value = false
   exitSelectionMode()
   store.setChannel(newChannel)
@@ -956,7 +906,7 @@ onUnmounted(() => {
 
 .session-count {
   font-size: 14px;
-  color: #666;
+  color: var(--text-secondary);
 }
 
 .total-size-tag {
@@ -966,7 +916,8 @@ onUnmounted(() => {
 .project-path {
   font-size: 13px;
   display: block;
-  color: #666;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
   margin-bottom: 2px;
 }
 
@@ -1144,40 +1095,15 @@ onUnmounted(() => {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
 }
 
-/* Search Results */
-.search-result-item {
-  margin-bottom: 16px;
-  padding: 12px;
-  border: 1px solid var(--border-primary);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-}
-
-.search-result-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.search-result-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.search-match {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 6px;
-  background: var(--bg-secondary);
-  border-radius: 4px;
-}
-
-.search-match-text {
-  flex: 1;
-  line-height: 1.6;
+.title-section, .session-title-row, .header-actions { min-width: 0; overflow-wrap: anywhere; }
+.header-actions { flex-wrap: wrap; }
+.session-item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+@media (max-width: 1024px) {
+  .title-bar { flex-wrap: wrap; }
+  .search-input { width: 100%; }
+  .session-item { flex-wrap: wrap; }
+  .session-right { width: 100%; min-width: 0; }
+  .session-tags-area:empty { display: none; }
+  .header, .content { padding: 14px; }
 }
 </style>

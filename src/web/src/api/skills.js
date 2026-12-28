@@ -28,8 +28,23 @@ export async function previewSkillMigration() {
   return response.data;
 }
 
-export async function applySkillMigration(fingerprint, selections) {
-  const response = await client.put('/skills/library/migration', { fingerprint, selections });
+export async function applySkillMigration(fingerprint, selections, selectedGroupIds) {
+  const response = await client.put('/skills/library/migration', { fingerprint, selections, selectedGroupIds });
+  return response.data;
+}
+
+export async function getSkillMigrations() {
+  const response = await client.get('/skills/library/migrations');
+  return response.data;
+}
+
+export async function restoreSkillMigration(id) {
+  const response = await client.put(`/skills/library/migrations/${encodeURIComponent(id)}/restore`);
+  return response.data;
+}
+
+export async function previewSkillUpdate(controlKey, platform, options = {}) {
+  const response = await client.get('/skills/distribution/preview', { params: { ...scopeParams(options), controlKey, platform } });
   return response.data;
 }
 
@@ -44,11 +59,13 @@ export async function getSharedSkillDetail(directory) {
  * @param {string} platform - 目标 CLI 平台
  * @param {boolean} enabled - 是否分发
  */
-export async function setSkillDistribution(controlKey, platform, enabled) {
+export async function setSkillDistribution(controlKey, platform, enabled, fingerprint, options = {}) {
   const response = await client.put('/skills/distribution', {
+    ...scopeParams(options),
     controlKey,
     platform,
-    enabled
+    enabled,
+    ...(fingerprint !== undefined ? { fingerprint } : {})
   });
   return response.data;
 }
@@ -74,6 +91,7 @@ export async function refreshSkills(platform = 'claude', options = {}) {
   const response = await client.post('/skills/refresh', {
     platform,
     scope: options.scope || 'user',
+    ...(options.repoId ? { repoId: options.repoId } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {})
   });
   return response.data;

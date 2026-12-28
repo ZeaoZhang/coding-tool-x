@@ -46,7 +46,7 @@
       preset="card"
       :title="state.editingChannel ? config.editTitle : config.addTitle"
       class="channel-dialog"
-      :style="{ width: config.modalWidth + 'px', maxHeight: '80vh' }"
+      :style="{ width: config.modalWidth + 'px', maxWidth: '100vw', maxHeight: '80vh' }"
       :content-style="{ maxHeight: 'calc(80vh - 100px)', overflowY: 'auto' }"
     >
       <n-form label-placement="left" :label-width="config.formLabelWidth" class="channel-form">

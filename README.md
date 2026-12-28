@@ -1,17 +1,37 @@
-# coding-tool-x
+# Coding Tool X
 
-> 面向 Claude Code、Codex CLI、Gemini CLI、OpenCode、OMP 的统一增强控制台，并支持通过 Manifest 扩展兼容协议的 Coding CLI
-> Web UI + CLI + 多平台代理 + 配置托管 + 工作区编排 + 分析面板
+在一个本地工作台里搜索 Claude Code、Codex、Gemini CLI、OpenCode 和 OMP 的历史对话，复制续接命令，继续上次的工作。也可以按需接入代理、共享技能、查看用量。
 
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.13.0-43853d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
 ![Platforms](https://img.shields.io/badge/Platforms-Registry--driven-1f6feb?style=flat-square)
 
-![Home Preview](docs/home.png)
+## 第一次使用
 
-`coding-tool-x` 把多个 Coding CLI 的常用管理能力收拢到一套界面里: 会话查看、渠道代理、配置同步、工作区组织、MCP / Skills / Commands / Agents / Plugins 管理、OAuth 凭证托管、通知设置、统计分析和配置导入导出。
+需要 Node.js **22.13.0 或更新版本**。建议先在项目目录里使用一次目标 CLI，以便生成历史记录。
 
-如果你同时在用 Claude Code、Codex CLI、Gemini CLI、OpenCode、OMP，这个项目的目标就是把这些分散在不同目录、不同配置文件、不同命令里的日常操作，尽量放回一个统一入口。
+```bash
+npm install -g coding-tool-x
+ctx ui
+```
+
+1. 打开终端显示的地址，默认是 [localhost:19999](http://localhost:19999)。前台运行时保留终端，用 `Ctrl+C` 退出。常驻使用 `ctx start`，用 `ctx status` 查看状态、`ctx stop` 停止。
+2. 进入「历史会话」，按 `Cmd/Ctrl + K` 搜索项目或对话。例如输入「支付超时」，从搜索结果确认项目和 CLI，打开对话查看上下文。
+3. 复制续接命令，在对应项目的终端中执行。复制不会启动新的 CLI。没有记录时检查扫描路径，完成一次对话后重新扫描。查历史不需要添加 API Key 或启用代理。
+
+首次安装默认进入工作台。已有用户保留实时监控首页，可在工作台或实时监控页点击「设为首页」。设置中的「平台显示」决定哪些平台出现在功能页面和资源分发列表中。可以开启任意数量的平台，隐藏平台时保留其配置和数据。
+
+### 切换渠道和管理技能
+
+- **渠道管理**：独立于历史会话，在这里配置渠道、测速和启停代理。启用可能修改原生配置；关闭工作台前，先停止依赖它的代理并确认 CLI 恢复直连。渠道参与调度不代表最近请求由它处理。
+- **技能库**：先查看本地来源；扫描只准备清单，确认迁移才会备份原件并建立受管链接。远端刷新需手动触发。分发前核对目标 CLI，关闭分发不删除中心库。
+- **配置恢复**：核对记录和差异后再恢复。没有可用备份或文件已被外部修改时，先保留当前版本，手动核对。`ctx reset` 仅针对 Claude 的代理配置，不是全平台还原。
+
+### 数据和卸载
+
+配置、日志、缓存和会话索引位于 `~/.cc-tool`，可能包括对话内容。不要公开完整备份。卸载前检查并解除代理、通知和技能托管，确认原生 CLI 仍可用，再停止后台服务并执行 `npm uninstall -g coding-tool-x`。卸载 npm 包不会自动恢复配置；仍有受管链接时不要删除数据目录。
+
+从侧栏直接进入「MCP 服务器」(`/mcp`) 或「提示词」(`/prompts`)，可单独收藏、刷新和返回。
 
 ## 适合做什么
 
@@ -50,13 +70,13 @@
 - OMP Commands 按 OMP 原生语义管理为 slash commands，OMP Plugins 按 packages / extensions 管理
 - 支持 MCP 服务器配置、预设、连通性测试和多平台写入；OMP 写入原生 `mcp.json`
 - Skill 仓库只保存 source reference；手动刷新时下载仓库中发现的每个 Skill 完整目录，不保存仓库归档或 tree
-- 顶部「技能库」或 `/skills` 首次打开时会询问是否统一管理用户级 Skill。确认后，ctx 将各 CLI 的用户技能集中到 `~/.cc-tool/storage/shared-skills/skills`，并用软链接保留原路径。同名技能须逐个选择一个版本，原版本保存在各技能目录旁的 `.ctx-skills-backup-*` 目录中。启用后可通过「扫描新安装的技能」纳入后续安装的技能。
+- 在「技能库」或 `/skills` 中选择统一管理后，先核对迁移清单。确认后，ctx 将选中的用户技能集中到 `~/.cc-tool/storage/shared-skills/skills`，并用软链接保留原路径。同名技能需要选择版本；原版本保存在各技能目录旁的 `.ctx-skills-backup-*` 目录中。
 - Skill 页面进入、浏览器刷新和页面切换只扫描本地；只有用户点击“刷新远端”才创建异步网络任务
 - 在技能卡片底部打开或关闭对应 CLI 的分发开关。关闭分发只移除该 CLI 的受管链接。中心库、其他 CLI 的链接和用户已有的完整目录都会保留。目标名称已被原生目录或外部链接占用时，对应开关会标明原生或冲突状态。
-- DSH（DeepSeek Harness）支持用户级 Skills 分发和迁移。可在设置的「首页 CLI 显示」中启用 DSH，并把它排入前四位以显示卡片底栏开关。ctx 从 `$DSH_HOME/skills` 读取目录型和单文件 `.md` 技能，默认目录为 `~/.dsh/skills`。
+- DSH（DeepSeek Harness）支持历史会话、搜索、续接和会话用量。可管理用户级与项目级 Skills 和指令、用户级 MCP、已安装的 profile 插件包及 DeepSeek 原生连接。用户级配置位于 `$DSH_HOME`（默认 `~/.dsh`）。
 - 新创建或下载的 Skill 默认关闭，缓存完整后即可手动启用。
 - 所有扫描到的 Skill 默认登记为 `managed=true`；`managed` 不等于已启用
-- OMP 可将提示词同步为原生 prompt templates。有效控制面记录 MCP 和 Skill 的启用状态，以及 MCP 的信任和凭据引用。
+- OMP 将全局提示词写入 agent 目录的 `AGENTS.md`（默认 `~/.omp/agent/AGENTS.md`，遵循 `OMP_CONFIG_DIR` / `OMP_PROFILE` / `PI_CODING_AGENT_DIR`）；原生 prompt templates 仍位于 agent 目录的 `prompts/`。有效控制面记录 MCP 和 Skill 的启用状态，以及 MCP 的信任和凭据引用。
 - 支持 Claude、Codex、Gemini、OpenCode 的 OAuth 凭证池管理与回写原生配置；OMP auth 通过原生配置导入导出保留
 - 支持 ZIP / JSON 配置导入导出
 
@@ -81,7 +101,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 项目 / 会话查看 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | 渠道 / 代理管理 | 支持 | 支持 | 支持 | 支持 | 支持，含余额显示与批量测速 |
-| Prompts 预设同步 | 支持 | 支持 | 支持 | 支持 | 不提供集中式提示文件同步 |
+| Prompts 预设同步 | 支持 | 支持 | 支持 | 支持 | 支持（全局 `AGENTS.md`） |
 | Skills 管理 | 支持 | 支持 | 支持 | 支持 | 原生支持 |
 | Commands 管理 | 支持 | 支持 | 支持 | 支持 | 映射为 OMP commands |
 | Agents 管理 | 支持 | 用户级 | 支持 | 支持 | 不提供直接原生管理 |
@@ -95,8 +115,9 @@
 
 - Codex Agents 目前仅支持用户级代理
 - OpenCode 会话读取使用内置 `node:sqlite`，不再依赖本机 sqlite3 可执行文件
-- OMP 的原生资源轴包含 skills、commands、prompt templates、packages / extensions 和 MCP `mcp.json`；集中式 Prompts 预设不向 OMP 同步，Agents 暂不作为独立可写配置文件管理
-- OMP 平台键统一为 `omp`，不再保留 `omp` 平台键兼容
+- OMP 的原生资源轴包含 skills、commands、prompt templates、packages / extensions 和 MCP `mcp.json`；集中式 Prompts 预设写入 agent 目录的 `AGENTS.md`（默认 `~/.omp/agent/AGENTS.md`），不写入 `prompts/` 模板目录；Agents 暂不作为独立可写配置文件管理
+- OMP 平台键为 `omp`，全局提示词路径为 `<agentDir>/AGENTS.md`（`omp config path` 返回的目录）。
+- DSH 全局提示词路径为 `$DSH_HOME/AGENTS.md`（默认 `~/.dsh/AGENTS.md`）。
 - OMP OAuth 不在 OAuth Credentials 抽屉中直接增删改；`auth.json` 仍随 Config Export / Import 的 native config 快照迁移
 
 ## 配置驱动的平台扩展
@@ -127,6 +148,7 @@ npm install -g coding-tool-x --registry=https://registry.npmmirror.com
 git clone https://github.com/ZeaoZhang/coding-tool.git
 cd coding-tool
 npm install
+npm --prefix src/web install
 npm run build:web
 npm link
 ```
@@ -137,7 +159,7 @@ npm link
 
 ## 快速开始
 
-### 推荐方式
+### 后台常驻
 
 ```bash
 ctx start
@@ -238,7 +260,10 @@ ctx omp start
 | --- | --- |
 | `ctx update` | 检查并更新版本 |
 | `ctx port` | 修改默认端口 |
-| `ctx reset` | 重置 `~/.cc-tool` 配置 |
+| `ctx reset` | 尝试恢复 Claude 的代理配置 |
+| `ctx restore --list` | 查看可恢复的配置变更记录 |
+| `ctx restore <记录ID> --preview` | 预览恢复影响 |
+| `ctx restore <记录ID> --apply` | 确认执行恢复 |
 | `ctx security reset` | 关闭面板访问密码 |
 | `ctx plugin list` | 查看已安装插件 |
 | `ctx plugin install <git-url>` | 从 Git 安装插件 |
@@ -250,11 +275,11 @@ ctx omp start
 
 ## Web UI 主要模块
 
-### Home / Dashboard
+### 工作台与实时监控
 
-- 五个平台可配置状态卡，默认保持四列展示
-- 新启动的平台默认前置展示
-- 展示代理状态、今日请求、Token、费用、项目数、会话数
+- 工作台聚合最近会话；选择平台可进入项目列表
+- 实时监控仅列出已选且支持代理的平台，按设置顺序展示状态、端口、今日请求、Token 和费用
+- 实时日志按时间合并，支持平台筛选和仅看异常。DSH 用量来自会话记录，原生连接走 DSH 自己的上游。
 
 ### 项目与会话
 
@@ -355,6 +380,7 @@ ctx omp start
 
 ```bash
 npm install
+npm --prefix src/web install
 ```
 
 ### 启动前端开发服务器

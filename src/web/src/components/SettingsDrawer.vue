@@ -55,31 +55,17 @@
                   <div class="setting-label">
                     <n-text strong>面板显示</n-text>
                     <n-text depth="3" style="font-size: 13px; margin-top: 4px;">
-                      控制右侧面板中各个区域的显示
+                      设置监控日志与渠道余额的显示方式
                     </n-text>
                   </div>
 
                   <div class="visibility-options">
-                    <!-- 显示渠道列表 -->
-                    <div class="visibility-item">
-                      <div class="visibility-info">
-                        <n-text strong>显示渠道列表</n-text>
-                        <n-text depth="3" style="font-size: 13px;">
-                          在右侧面板显示 API 渠道管理区域
-                        </n-text>
-                      </div>
-                      <n-switch
-                        :value="showChannels"
-                        @update:value="handleShowChannelsChange"
-                      />
-                    </div>
-
                     <!-- 显示日志 -->
                     <div class="visibility-item">
                       <div class="visibility-info">
                         <n-text strong>显示实时日志</n-text>
                         <n-text depth="3" style="font-size: 13px;">
-                          在 Dashboard 显示实时日志区域
+                          在实时监控页显示合并的请求日志
                         </n-text>
                       </div>
                       <n-switch
@@ -108,41 +94,42 @@
 
                 <div class="setting-item">
                   <div class="setting-label">
-                    <n-text strong>首页 CLI 显示</n-text>
+                    <n-text strong>平台显示</n-text>
                     <n-text depth="3" style="font-size: 13px; margin-top: 4px;">
-                      从已注册的平台目录中选择并排序首页显示的 CLI
+                      开启的平台会按顺序出现在其支持的页面和资源分发列表中。
                     </n-text>
                   </div>
 
                   <div class="home-cli-settings">
                     <div class="platform-catalog-list">
                       <div
-                        v-for="platform in platformCatalog"
+                        v-for="(platform, index) in platformCatalog.rows"
                         :key="platform.key"
                         class="platform-catalog-item"
                       >
                         <n-checkbox
-                          :checked="enabledCliPlatforms.includes(platform.key)"
+                          :checked="platform.draftIndex !== -1"
+                          :disabled="savingHomeCli"
                           @update:checked="value => toggleEnabledCliPlatform(platform.key, value)"
                         >
-                          {{ platform.label || platform.title || platform.key }}
+                          {{ platform.label }}
                         </n-checkbox>
-                        <div v-if="enabledCliPlatforms.includes(platform.key)" class="platform-order-actions">
+                        <div v-if="platform.draftIndex !== -1" class="platform-order-actions">
                           <n-button
                             text
                             size="small"
-                            :disabled="enabledPlatformIndex(platform.key) === 0"
-                            aria-label="上移"
-                            @click="moveEnabledCliPlatform(platform.key, -1)"
+                            :disabled="savingHomeCli || index === 0"
+                            :aria-label="`上移 ${platform.label}`"
+                            @click="moveEnabledCliPlatform(index, -1)"
                           >
                             <template #icon><n-icon><ChevronUpOutline /></n-icon></template>
                           </n-button>
                           <n-button
                             text
                             size="small"
-                            :disabled="enabledPlatformIndex(platform.key) === enabledCliPlatforms.length - 1"
-                            aria-label="下移"
-                            @click="moveEnabledCliPlatform(platform.key, 1)"
+                            :disabled="savingHomeCli || index === platformCatalog.enabledCount - 1"
+                            :aria-label="`下移 ${platform.label}`"
+                            @click="moveEnabledCliPlatform(index, 1)"
                           >
                             <template #icon><n-icon><ChevronDownOutline /></n-icon></template>
                           </n-button>
@@ -151,15 +138,15 @@
                     </div>
 
                     <div class="home-cli-actions">
-                      <n-button size="small" @click="resetEnabledCliPlatforms">恢复默认显示</n-button>
+                      <n-button size="small" :disabled="savingHomeCli" @click="resetEnabledCliPlatforms">恢复默认显示</n-button>
                       <n-button
                         type="primary"
                         size="small"
                         :loading="savingHomeCli"
-                        :disabled="!homeCliDirty"
+                        :disabled="savingHomeCli || !homeCliDirty"
                         @click="saveHomeCliSettings"
                       >
-                        保存首页显示
+                        保存平台显示
                       </n-button>
                     </div>
                   </div>
@@ -1319,7 +1306,6 @@ const activeMenu = ref('appearance')
 const { isDark, toggleTheme } = useTheme()
 
 // 面板可见性设置
-const showChannels = ref(true)
 const showLogs = ref(true)
 const showChannelBalance = ref(false)
 
@@ -1383,7 +1369,7 @@ const notificationHookPlatforms = [
     label: 'Codex CLI',
     description: '当 Codex CLI 当前回合完成并等待下一步交互时发送系统通知',
     implementation: '通过 Codex CLI 的 notify 命令在回合完成后发送通知',
-    externalMessage: '检测到现有 notify 配置。启用 Coding Tool 托管通知会替换当前 notify 命令；关闭时只会移除 Coding Tool 写入的 notify。'
+    externalMessage: '检测到外部 notify 命令。为保护现有配置，请先在 Codex 中核对并移除该命令。'
   },
   {
     key: 'gemini',
@@ -1405,6 +1391,12 @@ const notificationHookPlatforms = [
     description: '当 OMP 回合完成或等待下一步交互时发送系统通知',
     implementation: '通过 OMP 托管 Extension 事件发送通知',
     externalMessage: '检测到其他 OMP 通知扩展时，本界面只管理 Coding Tool 生成的扩展文件。'
+  },
+  {
+    key: 'dsh',
+    label: 'DSH',
+    description: '回合结束时发送通知',
+    externalMessage: '检测到外部配置，请先在 DSH 中核对。'
   }
 ]
 
@@ -1559,7 +1551,8 @@ function createNotificationSettingsState(data = {}) {
     codex: createNotificationPlatformState(data?.platforms?.codex),
     gemini: createNotificationPlatformState(data?.platforms?.gemini),
     opencode: createNotificationPlatformState(data?.platforms?.opencode),
-    omp: createNotificationPlatformState(data?.platforms?.omp || data?.platforms?.omp),
+    omp: createNotificationPlatformState(data?.platforms?.omp),
+    dsh: createNotificationPlatformState(data?.platforms?.dsh),
     remoteNotifications: {
       providers
     }
@@ -2100,14 +2093,29 @@ const menuItems = computed(() => [
   }
 ])
 
-const platformCatalog = computed(() => platformStore.all)
+const platformCatalog = computed(() => {
+  const remaining = new Map()
+  for (const { key, label, title } of platformStore.all) {
+    remaining.set(key, { key, label: label || title || key, draftIndex: -1 })
+  }
+
+  // 目录可能尚未加载完整，排序时保留暂不可见的平台在草稿中的位置。
+  const rows = []
+  for (const [draftIndex, key] of enabledCliPlatforms.value.entries()) {
+    const row = remaining.get(key)
+    if (!row) continue
+    row.draftIndex = draftIndex
+    rows.push(row)
+    remaining.delete(key)
+  }
+  const enabledCount = rows.length
+  rows.push(...remaining.values())
+  return { rows, enabledCount }
+})
+
 const homeCliDirty = computed(() =>
   JSON.stringify(enabledCliPlatforms.value) !== JSON.stringify(originalEnabledCliPlatforms.value)
 )
-
-function enabledPlatformIndex(key) {
-  return enabledCliPlatforms.value.indexOf(key)
-}
 
 function toggleEnabledCliPlatform(key, checked) {
   const current = enabledCliPlatforms.value.filter(item => item !== key)
@@ -2117,14 +2125,14 @@ function toggleEnabledCliPlatform(key, checked) {
   enabledCliPlatforms.value = current
 }
 
-function moveEnabledCliPlatform(key, offset) {
-  const index = enabledPlatformIndex(key)
+function moveEnabledCliPlatform(index, offset) {
+  const { rows, enabledCount } = platformCatalog.value
   const nextIndex = index + offset
-  if (index < 0 || nextIndex < 0 || nextIndex >= enabledCliPlatforms.value.length) return
-  const next = [...enabledCliPlatforms.value]
-  const [item] = next.splice(index, 1)
-  next.splice(nextIndex, 0, item)
-  enabledCliPlatforms.value = next
+  if (nextIndex < 0 || nextIndex >= enabledCount) return
+  const current = rows[index]
+  const adjacent = rows[nextIndex]
+  enabledCliPlatforms.value[current.draftIndex] = adjacent.key
+  enabledCliPlatforms.value[adjacent.draftIndex] = current.key
 }
 
 function resetEnabledCliPlatforms() {
@@ -2136,7 +2144,6 @@ async function loadPanelSettings() {
   try {
     const response = await getUIConfig()
     if (response.success && response.config) {
-      showChannels.value = response.config.panelVisibility?.showChannels !== false // default true
       showLogs.value = response.config.panelVisibility?.showLogs !== false // default true
       showChannelBalance.value = response.config.channelBalance?.showRemaining === true
       const configuredPlatforms = Array.isArray(response.config.enabledCliPlatforms)
@@ -2166,10 +2173,7 @@ async function saveHomeCliSettings() {
       ...uiConfig.value,
       enabledCliPlatforms: [...saved]
     }
-    window.dispatchEvent(new CustomEvent('enabled-cli-platforms-change', {
-      detail: { enabledCliPlatforms: [...saved] }
-    }))
-    message.success('首页 CLI 显示已保存')
+    message.success('平台显示已保存')
   } catch (err) {
     message.error('保存失败: ' + err.message)
   } finally {
@@ -2180,7 +2184,6 @@ async function saveHomeCliSettings() {
 // 保存面板可见性设置
 async function savePanelSettings() {
   try {
-    await updateNestedUIConfig('panelVisibility', 'showChannels', showChannels.value)
     await updateNestedUIConfig('panelVisibility', 'showLogs', showLogs.value)
     await updateNestedUIConfig('channelBalance', 'showRemaining', showChannelBalance.value)
   } catch (err) {
@@ -2188,24 +2191,14 @@ async function savePanelSettings() {
   }
 }
 
-// 处理显示渠道列表切换
-function handleShowChannelsChange(value) {
-  showChannels.value = value
-  savePanelSettings()
-  // 通知 Layout 组件更新
-  window.dispatchEvent(new CustomEvent('panel-visibility-change', {
-    detail: { showChannels: value, showLogs: showLogs.value }
-  }))
-}
-
 // 处理显示日志切换
 function handleShowLogsChange(value) {
   showLogs.value = value
   savePanelSettings()
-  // 通知 Layout 组件更新
-  window.dispatchEvent(new CustomEvent('panel-visibility-change', {
-    detail: { showChannels: showChannels.value, showLogs: value }
-  }))
+  uiConfig.value = {
+    ...uiConfig.value,
+    panelVisibility: { ...uiConfig.value.panelVisibility, showLogs: value }
+  }
 }
 
 // 处理剩余金额显示切换
@@ -2295,10 +2288,28 @@ async function loadNotificationSettings() {
 async function handleSaveNotification() {
   savingNotification.value = true
   try {
-    const needsBrowserPermission = notificationHookPlatforms.some((platform) => {
-      const state = notificationSettings.value[platform.key]
-      return state.enabled && state.type === 'browser'
-    })
+    const platforms = {}
+    for (const { key } of notificationHookPlatforms) {
+      const { enabled, type } = notificationSettings.value[key]
+      const original = originalNotificationSettings.value[key]
+      if (enabled !== original.enabled || (enabled && type !== original.type)) {
+        platforms[key] = { enabled, type }
+      }
+    }
+    const payload = { platforms }
+    const remote = notificationSettings.value.remoteNotifications
+    if (JSON.stringify(remote) !== JSON.stringify(originalNotificationSettings.value.remoteNotifications)) {
+      payload.remoteNotifications = remote
+    }
+    const headers = { 'Content-Type': 'application/json' }
+    const body = JSON.stringify(payload)
+    const preview = await fetch('/api/hooks/preview', { method: 'POST', headers, body })
+    const plan = await preview.json()
+    if (!preview.ok) throw new Error(plan.error || '无法预览通知设置')
+    const actions = { create: '创建', modify: '修改', delete: '删除', skip: '跳过' }
+    const details = plan.changes.map(item => `${actions[item.action]} · ${item.path}\n${item.reason || item.diff}`).join('\n')
+    if (!window.confirm(`确认保存通知设置？\n\n${details}\n\n${plan.rollback}`)) return
+    const needsBrowserPermission = Object.values(platforms).some(state => state.enabled && state.type === 'browser')
 
     if (needsBrowserPermission) {
       await ensureBrowserNotificationPermission()
@@ -2306,21 +2317,8 @@ async function handleSaveNotification() {
 
     const response = await fetch('/api/hooks', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        platforms: Object.fromEntries(
-          notificationHookPlatforms.map(platform => [
-            platform.key,
-            {
-              enabled: notificationSettings.value[platform.key].enabled,
-              type: notificationSettings.value[platform.key].type
-            }
-          ])
-        ),
-        remoteNotifications: {
-          providers: notificationSettings.value.remoteNotifications.providers
-        }
-      })
+      headers,
+      body: JSON.stringify({ ...JSON.parse(body), fingerprint: plan.fingerprint })
     })
 
     if (response.ok) {
@@ -2949,9 +2947,20 @@ watch(activeMenu, (newVal, oldVal) => {
   background: var(--bg-secondary);
 }
 
+.platform-catalog-item :deep(.n-checkbox) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .platform-order-actions {
   display: flex;
+  flex-shrink: 0;
   gap: 2px;
+}
+
+.platform-order-actions :deep(.n-button) {
+  width: 28px;
+  height: 28px;
 }
 
 .home-cli-actions {

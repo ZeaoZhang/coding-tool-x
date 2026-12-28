@@ -1,15 +1,12 @@
 <template>
   <div class="skill-manager">
-    <n-card title="Skills 技能管理" :bordered="false">
-      <SkillLibraryPanel :in-drawer="false" :hide-back="true" :platform="platform" />
-    </n-card>
+    <SkillLibraryPanel hide-back :platform="platform" />
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { NCard } from 'naive-ui'
 import SkillLibraryPanel from '../components/SkillLibraryPanel.vue'
 import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 
@@ -22,10 +19,11 @@ const platform = computed(() => {
     : route.query.platform
   return skillPlatforms.value.includes(queryPlatform) ? queryPlatform : ''
 })
-
 </script>
 <style scoped>
 .skill-manager {
-  padding: 16px;
+  max-width: 1240px;
+  margin-inline: auto;
+  padding: clamp(12px, 2.5vw, 28px);
 }
 </style>

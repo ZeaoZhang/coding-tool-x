@@ -15,7 +15,8 @@ const DRIVER_IDS = new Set([
   'legacy:codex',
   'legacy:gemini',
   'legacy:opencode',
-  'legacy:omp'
+  'legacy:omp',
+  'native:dsh'
 ]);
 
 const PATH_RESOLVER_IDS = new Set([
@@ -24,7 +25,8 @@ const PATH_RESOLVER_IDS = new Set([
   'codex',
   'gemini',
   'opencode',
-  'omp'
+  'omp',
+  'dsh'
 ]);
 
 const API_ROUTE_DESCRIPTOR_SCHEMA = {

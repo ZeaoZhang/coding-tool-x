@@ -912,6 +912,11 @@ describe('session-history-index', () => {
     const results = await index.searchSessions('claude', 'hello');
     expect(results.length).toBeGreaterThan(0);
     expect(results[0].sessionId).toBe('s1');
+    expect(await index.searchSessions('claude', 'found the answer')).toEqual([]);
+    const page = await index.getMessagePage('claude', 's1');
+    expect(page.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'assistant', content: 'I found the answer to your question' })
+    ]));
   });
 
   it('returns no matches for an empty keyword without entering the matcher loop', async () => {
@@ -921,7 +926,7 @@ describe('session-history-index', () => {
     expect(fixture.adapter.inventory).not.toHaveBeenCalled();
   });
 
-  it('ftsDisabled fallback uses instr-based matching', async () => {
+  it('matches ASCII keywords without regard to case', async () => {
     const fixture = setupIndex({ ftsEnabledOverride: false });
     fixture.writeFixtureFile({
       name: 'search2.jsonl',
@@ -949,7 +954,7 @@ describe('session-history-index', () => {
     expect(results.length).toBe(1);
     expect(results[0].sessionId).toBe('s1');
   });
-  it('preserves Unicode case matching when FTS is disabled', async () => {
+  it('preserves Unicode case matching', async () => {
     const fixture = setupIndex({ ftsEnabledOverride: false });
     fixture.writeFixtureFile({
       name: 'unicode.jsonl',
@@ -971,6 +976,52 @@ describe('session-history-index', () => {
     const results = await index.searchSessions('claude', 'ΚΑΛΗΜΈΡΑ');
     expect(results).toHaveLength(1);
     expect(results[0].sessionId).toBe('unicode-page-0');
+  });
+  it('scans Unicode candidates once and releases the cursor at 500 matching user messages', async () => {
+    const fixture = setupIndex();
+    const messages = makeMessageFixtures(2004, { userPrefix: '普通', assistantPrefix: '支付ABC' });
+    for (let i = 1000; i < messages.length; i += 2) messages[i].content = '支付ABC 支付abc';
+    fixture.writeFixtureFile({
+      name: 'unicode-limit.jsonl', content: 'unicode limit\n',
+      session: makeSessionFixture('limited', 'payments'), messages
+    });
+    await index.ensureSourceIndexed('claude', { consistency: 'complete' });
+    const db = index._getDb();
+    const prepare = db.prepare.bind(db);
+    let scans = 0;
+    let visited = 0;
+    let released = false;
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      const statement = prepare(sql);
+      if (!/FROM session_message sm/.test(sql)) return statement;
+      const iterate = statement.iterate.bind(statement);
+      const all = statement.all.bind(statement);
+      statement.all = (...params) => { scans++; return all(...params); };
+      statement.iterate = function* (...params) {
+        scans++;
+        try {
+          for (const row of iterate(...params)) {
+            visited++;
+            yield row;
+          }
+        } finally {
+          released = true;
+        }
+      };
+      return statement;
+    });
+    try {
+      const results = await index.searchSessions('claude', '支付Abc', { projectName: 'payments' });
+      expect(results).toMatchObject([{ sessionId: 'limited', matchCount: 1000 }]);
+      expect(results[0].matches).toHaveLength(5);
+      expect(scans).toBe(1);
+      expect(visited).toBe(1000);
+      expect(released).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await index.searchSessions('claude', '支付', { projectName: 'other' })).toEqual([]);
+    expect(await index.searchSessions('claude', '不存在')).toEqual([]);
   });
   it('searches a large candidate set using one joined session-file query', async () => {
     const fixture = setupIndex({ ftsEnabledOverride: false });

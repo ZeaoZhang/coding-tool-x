@@ -147,6 +147,8 @@ describe('CommandsService local command management', () => {
   test('creates, lists, updates and deletes a Claude command with namespace', () => {
     const { CommandsService } = require('../../../src/platforms/commands-service');
     const service = new CommandsService('claude');
+    expect(service.listCommands().commands).toEqual([]);
+    expect(fs.existsSync(service.userCommandsDir)).toBe(false);
     const projectPath = path.join(testDir, 'project');
     const created = service.createCommand({
       name: 'review',

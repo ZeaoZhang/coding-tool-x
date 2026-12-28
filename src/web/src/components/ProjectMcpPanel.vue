@@ -26,7 +26,7 @@
       </div>
     </div>
 
-    <McpFormDrawer
+    <McpFormModal
       v-model:visible="showForm"
       :editing-server="editingServer"
       :existing-ids="servers.map(server => server.id)"
@@ -42,7 +42,7 @@
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NSpace, useDialog, useMessage } from 'naive-ui'
 import { deleteProjectMcp, getProjectMcp, testProjectMcp } from '../api/project-config'
-import McpFormDrawer from './McpFormDrawer.vue'
+import McpFormModal from './McpFormModal.vue'
 
 const props = defineProps({
   projectPath: { type: String, required: true },

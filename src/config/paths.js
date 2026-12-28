@@ -772,10 +772,13 @@ function getGeminiDir() {
   return path.join(HOME_DIR, '.gemini');
 }
 
-function getDshSkillsDir(env = process.env) {
+function getDshHome(env = process.env) {
   const configured = resolveExistingEnvPath(env.DSH_HOME);
-  const home = configured ? expandHomePath(configured) : path.join(HOME_DIR, '.dsh');
-  return path.resolve(home, 'skills');
+  return configured ? path.resolve(expandHomePath(configured)) : path.join(HOME_DIR, '.dsh');
+}
+
+function getDshSkillsDir(env = process.env) {
+  return path.join(getDshHome(env), 'skills');
 }
 
 function getOpenCodeDataDir() {
@@ -949,6 +952,7 @@ module.exports = {
   getClaudeConfigDir,
   getCodexDir,
   getGeminiDir,
+  getDshHome,
   getDshSkillsDir,
   getOpenCodeDataDir,
   getOpenCodeConfigDir,

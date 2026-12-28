@@ -1,22 +1,25 @@
 <template>
-  <n-drawer v-model:show="visible" :width="drawerWidth" placement="right" :show-mask="true">
-    <n-drawer-content title="Prompts 管理" closable :native-scrollbar="false">
-      <template #header>
-        <div class="drawer-header">
-          <div class="header-title">
-            <n-icon :size="20" class="header-icon">
-              <DocumentTextOutline />
-            </n-icon>
-            <span>Prompts 管理</span>
-          </div>
-        </div>
-      </template>
-
-      <div class="prompts-container">
+  <div class="prompts-manager">
+    <h1 ref="heading" tabindex="-1">提示词</h1>
+    <PromptsEditor
+      v-if="showForm"
+      :editing-preset="editingPreset"
+      :existing-ids="existingIds"
+      :platforms="promptPlatforms"
+      @cancel="closeEditor"
+      @saved="handleSaved"
+    />
+    <div v-show="!showForm" class="prompts-container">
+      <p v-if="loadFailed" role="alert">
+        加载预设失败
+        <n-button @click="loadPresets">重试</n-button>
+      </p>
+      <template v-else>
         <!-- 当前状态卡片 -->
         <div class="status-card">
           <div class="status-info">
-            <template v-if="activePreset">
+            <span v-if="loading" role="status">正在加载预设…</span>
+            <template v-else-if="activePreset">
               <n-icon class="status-icon active" :size="18">
                 <CheckmarkCircleOutline />
               </n-icon>
@@ -36,25 +39,25 @@
           </div>
           <div class="status-actions">
             <n-dropdown trigger="click" :options="importOptions" @select="handleImport">
-              <n-button size="small" tertiary class="action-btn">
+              <n-button size="small" tertiary :disabled="loading || !importOptions.length">
                 <template #icon>
                   <n-icon :size="14"><DownloadOutline /></n-icon>
                 </template>
                 导入
               </n-button>
             </n-dropdown>
-            <n-button size="small" tertiary type="primary" class="action-btn" @click="openAddForm">
+            <n-button size="small" type="primary" :disabled="loading" @click="openEditor($event)">
               <template #icon>
                 <n-icon :size="14"><AddOutline /></n-icon>
               </template>
               新建
             </n-button>
-            <n-tooltip trigger="hover" v-if="activePreset">
+            <n-tooltip trigger="hover" v-if="activePreset && !loading">
               <template #trigger>
                 <n-button
                   size="small"
                   quaternary
-                  class="action-btn remove-btn"
+                  class="remove-btn"
                   @click="handleDeactivate"
                   :loading="deactivating"
                 >
@@ -70,19 +73,16 @@
         </div>
 
         <!-- 统计信息 -->
-        <div class="stats-bar">
+        <div v-if="!loading" class="stats-bar">
           <span class="stats-text">
             共 {{ presetCount }} 个预设
-            <template v-if="presetCount > 0">
-              · 自定义: {{ stats.custom }} · 内置模板: {{ stats.builtin }}
-            </template>
           </span>
         </div>
 
         <!-- 预设列表 -->
         <div class="preset-list">
           <n-spin :show="loading">
-            <template v-if="presetList.length === 0 && !loading">
+            <template v-if="!loading && presetList.length === 0">
               <div class="empty-state">
                 <n-icon :size="48" class="empty-icon">
                   <DocumentTextOutline />
@@ -105,7 +105,6 @@
                       <CheckmarkCircleOutline />
                     </n-icon>
                     <span class="preset-name">{{ preset.name }}</span>
-                    <n-tag v-if="preset.isBuiltin" size="tiny" :bordered="false" type="info">模板</n-tag>
                     <n-tag v-if="preset.isImported" size="tiny" :bordered="false" type="warning">已导入</n-tag>
                   </div>
                   <div class="card-actions">
@@ -118,15 +117,15 @@
                     >
                       激活
                     </n-button>
-                    <n-button quaternary size="tiny" @click="openEditForm(preset)">
+                    <n-button quaternary size="small" :aria-label="`编辑 ${preset.name}`" @click="openEditor($event, preset)">
                       <template #icon>
                         <n-icon><CreateOutline /></n-icon>
                       </template>
                     </n-button>
                     <n-button
-                      v-if="!preset.isBuiltin"
                       quaternary
-                      size="tiny"
+                      size="small"
+                      :aria-label="`删除 ${preset.name}`"
                       @click="confirmDelete(preset)"
                     >
                       <template #icon>
@@ -158,50 +157,25 @@
             </div>
           </n-spin>
         </div>
-      </div>
-    </n-drawer-content>
-  </n-drawer>
-
-  <!-- 添加/编辑表单 -->
-  <PromptsFormDrawer
-    v-model:visible="showForm"
-    :editing-preset="editingPreset"
-    :existing-ids="existingIds"
-    :platforms="promptPlatforms"
-    @saved="handleSaved"
-  />
+      </template>
+    </div>
+  </div>
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
-import { NDrawer, NDrawerContent, NButton, NIcon, NSpin, NTag, NDropdown, NTooltip } from 'naive-ui'
+import { ref, computed, onMounted, nextTick } from 'vue'
+import { NButton, NIcon, NSpin, NTag, NDropdown, NTooltip } from 'naive-ui'
 import {
   DocumentTextOutline, AddOutline, CreateOutline, TrashOutline,
   DownloadOutline, CheckmarkCircleOutline, CloseOutline, RemoveCircleOutline
 } from '@vicons/ionicons5'
 import { getAllPresets, activatePreset, deletePreset, importFromPlatform, deactivatePrompt } from '../api/prompts'
 import message, { dialog } from '../utils/message'
-import PromptsFormDrawer from './PromptsFormDrawer.vue'
-import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
+import PromptsEditor from '../components/PromptsEditor.vue'
 import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 
-const { drawerWidth } = useResponsiveDrawer(720)
-
-const props = defineProps({
-  visible: {
-    type: Boolean,
-    default: false
-  }
-})
-
-const emit = defineEmits(['update:visible'])
-
-const visible = computed({
-  get: () => props.visible,
-  set: (val) => emit('update:visible', val)
-})
-
-const loading = ref(false)
+const loadFailed = ref(false)
+const loading = ref(true)
 const presets = ref({})
 const activePresetId = ref(null)
 const showForm = ref(false)
@@ -211,21 +185,13 @@ const deactivating = ref(false)
 const { byCapability } = useEnabledCliPlatforms()
 const promptPlatforms = computed(() => byCapability('prompts'))
 const presetList = computed(() => {
-  const list = Object.values(presets.value)
-
-  // 分离用户预设和内置模板
-  const userPresets = list.filter(p => !p.isBuiltin)
-  const builtinPresets = list.filter(p => p.isBuiltin)
-
-  // 用户预设：激活的排最前，然后按更新时间排序
-  userPresets.sort((a, b) => {
+  const list = Object.values(presets.value).filter(Boolean)
+  list.sort((a, b) => {
     if (a.id === activePresetId.value) return -1
     if (b.id === activePresetId.value) return 1
     return (b.updatedAt || 0) - (a.updatedAt || 0)
   })
-
-  // 合并：用户预设在前，内置模板在后
-  return [...userPresets, ...builtinPresets]
+  return list
 })
 
 const presetCount = computed(() => presetList.value.length)
@@ -234,14 +200,6 @@ const existingIds = computed(() => Object.keys(presets.value))
 
 const activePreset = computed(() => {
   return activePresetId.value ? presets.value[activePresetId.value] : null
-})
-
-const stats = computed(() => {
-  const list = presetList.value
-  return {
-    builtin: list.filter(p => p.isBuiltin).length,
-    custom: list.filter(p => !p.isBuiltin).length
-  }
 })
 
 const importOptions = computed(() => promptPlatforms.value.map(platform => ({
@@ -263,15 +221,15 @@ function truncateContent(content) {
 // 加载预设列表
 async function loadPresets() {
   loading.value = true
+  loadFailed.value = false
   try {
     const result = await getAllPresets()
-    if (result.success) {
-      presets.value = result.presets
-      activePresetId.value = result.activePresetId
-    }
+    if (!result.success) throw new Error(result.message)
+    presets.value = result.presets
+    activePresetId.value = result.activePresetId
   } catch (err) {
     console.error('Failed to load presets:', err)
-    message.error('加载预设失败')
+    loadFailed.value = true
   } finally {
     loading.value = false
   }
@@ -355,56 +313,60 @@ async function handleImport(platform) {
   }
 }
 
-// 打开添加表单
-function openAddForm() {
-  editingPreset.value = null
-  showForm.value = true
-}
-
-// 打开编辑表单
-function openEditForm(preset) {
+const heading = ref(null)
+let opener
+function openEditor(event, preset = null) {
+  opener = event.currentTarget
   editingPreset.value = preset
   showForm.value = true
 }
 
-// 保存成功回调
+async function closeEditor() {
+  showForm.value = false
+  editingPreset.value = null
+  await nextTick()
+  opener?.focus()
+  opener = null
+}
+
 function handleSaved() {
+  opener = heading.value
+  closeEditor()
   loadPresets()
 }
 
-// 监听抽屉打开
-watch(() => props.visible, (val) => {
-  if (val) {
-    loadPresets()
-  }
-})
+onMounted(loadPresets)
 </script>
 
 <style scoped>
+.prompts-manager {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(14px, 3vw, 36px);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  margin: 0 0 18px;
+  font-size: 22px;
+  font-weight: 600;
+}
+
 .prompts-container {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
+.status-card, .status-actions, .status-text, .card-header, .card-title, .card-apps {
+  flex-wrap: wrap;
 }
 
-.header-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.header-icon {
-  color: #f59e0b;
+.status-card, .card-header {
+  gap: 12px;
 }
 
 /* 当前状态卡片 */
@@ -452,13 +414,6 @@ watch(() => props.visible, (val) => {
 .status-actions {
   display: flex;
   gap: 6px;
-}
-
-.action-btn {
-  font-size: 12px;
-  padding: 0 12px;
-  height: 26px;
-  border-radius: 4px;
 }
 
 .remove-btn {

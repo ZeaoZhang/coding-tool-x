@@ -174,6 +174,7 @@ vi.mock('naive-ui', async () => {
     NAlert: shell('NAlert'),
     NButton,
     NCard: shell('NCard'),
+    NDropdown: shell('NDropdown'),
     NEmpty: shell('NEmpty'),
     NIcon: shell('NIcon'),
     NInput,
@@ -354,18 +355,7 @@ describe('SkillManager standalone platform query', () => {
     route.query = {}
   })
 
-  test.each([
-    ['omp', true],
-    ['claude', false],
-    [['omp'], true],
-
-    [['omp', 'claude'], true],
-    [['unknown', 'omp'], false],
-    [null, false],
-    [[], false],
-    [undefined, false],
-    ['unknown', false]
-  ])('query platform %s resolves into the unified library and controls the OMP settings entry', async (platform, showsSettings) => {
+  test.each(['omp', 'claude', ['omp', 'claude'], undefined])('offers OMP settings regardless of the query platform %s', async (platform) => {
     route.query = platform === undefined ? {} : { platform }
     const wrapper = mountTracked(SkillManager, {
       global: { stubs: irrelevantStubs }
@@ -375,15 +365,13 @@ describe('SkillManager standalone platform query', () => {
     expect(api.getSkillLibrary).toHaveBeenCalled()
     expect(api.getSkills).not.toHaveBeenCalled()
     const settingsButton = findSettingsButton(wrapper)
-    expect(settingsButton.exists()).toBe(showsSettings)
-
-    if (showsSettings) {
-      await settingsButton.trigger('click')
-      expect(wrapper.findComponent(OmpSkillSettingsModal).props('visible')).toBe(true)
-    }
+    expect(settingsButton.exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('操作平台')
+    await settingsButton.trigger('click')
+    expect(wrapper.findComponent(OmpSkillSettingsModal).props('visible')).toBe(true)
   })
 
-  test('reactive query changes update the operation platform and close the OMP settings modal', async () => {
+  test('keeps OMP settings open when the query platform changes', async () => {
     route.query = { platform: 'omp' }
     const wrapper = mountTracked(SkillManager, {
       global: { stubs: irrelevantStubs }
@@ -396,8 +384,8 @@ describe('SkillManager standalone platform query', () => {
     await nextTick()
     await flushPromises()
 
-    expect(findSettingsButton(wrapper).exists()).toBe(false)
-    expect(wrapper.findComponent(OmpSkillSettingsModal).props('visible')).toBe(false)
+    expect(findSettingsButton(wrapper).exists()).toBe(true)
+    expect(wrapper.findComponent(OmpSkillSettingsModal).props('visible')).toBe(true)
   })
 })
 describe('SkillsPanel skill refresh validation', () => {

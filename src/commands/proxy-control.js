@@ -42,11 +42,12 @@ function createHttpRequest(loadConfigImpl = loadConfig) {
   return function request(method, requestPath, data = null) {
     const config = loadConfigImpl();
     const port = config.ports?.webUI || 19999;
+    const useHttps = config.useHttps || process.argv.includes('--https');
 
     return new Promise((resolve, reject) => {
       const postData = data ? JSON.stringify(data) : null;
       const options = {
-        hostname: 'localhost',
+        hostname: '127.0.0.1',
         port,
         path: requestPath,
         method,
@@ -57,8 +58,16 @@ function createHttpRequest(loadConfigImpl = loadConfig) {
         timeout: 5000
       };
 
-      const req = http.request(options, (res) => {
+      if (useHttps) {
+        // 仅信任本机 CTX 证书；不为查询状态生成或更换证书。
+        const { PATHS } = require('../config/paths');
+        const certificate = require('path').join(PATHS.config, 'https', 'localhost-cert.pem');
+        options.ca = require('fs').readFileSync(certificate);
+      }
+      const transport = useHttps ? require('https') : http;
+      const req = transport.request(options, (res) => {
         let responseData = '';
+        res.on('error', reject);
 
         res.on('data', (chunk) => {
           responseData += chunk;
@@ -86,7 +95,7 @@ function createHttpRequest(loadConfigImpl = loadConfig) {
   };
 }
 
-function createProxyControl({ registry = getDefaultRegistry(), httpRequest: request, loadConfig: loadConfigImpl, sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+function createProxyControl({ registry = getDefaultRegistry(), httpRequest: request, loadConfig: loadConfigImpl } = {}) {
   const requestImpl = request || createHttpRequest(loadConfigImpl || loadConfig);
 
   function resolve(channel) {
@@ -99,233 +108,98 @@ function createProxyControl({ registry = getDefaultRegistry(), httpRequest: requ
     return info;
   }
 
+  async function send(channel, action) {
+    const info = resolve(channel);
+    const read = action === 'status';
+    const response = await requestImpl(read ? 'GET' : 'POST', `${info.aompPath}/${action}`);
+    const payload = response.data;
+    const state = payload?.proxy || payload;
+    if (!(response.status >= 200 && response.status < 300) || payload?.error ||
+        payload?.success === false || (payload?.status && payload.status !== 'ok') ||
+        (read ? typeof state?.running !== 'boolean' : payload?.success !== true)) {
+      const reason = payload?.error?.error || payload?.error?.message || payload?.message || payload?.error;
+      throw new Error(`${info.name} ${action} 失败: ${reason || `无效响应 (HTTP ${response.status})`}`);
+    }
+    return { info, response };
+  }
+
+  async function stop(channel) {
+    const result = await send(channel, 'stop');
+    const { response } = await send(channel, 'status');
+    if ((response.data.proxy || response.data).running) {
+      throw new Error(`${result.info.name} 代理仍在运行，停止失败`);
+    }
+    return result;
+  }
+
   return {
     resolve,
-    async checkUIService() {
-      try {
-        await requestImpl('GET', '/api/proxy/status');
-        return true;
-      } catch (err) {
-        return false;
-      }
-    },
-    async start(channel) {
-      const info = resolve(channel);
-      const response = await requestImpl('POST', `${info.aompPath}/start`);
-      return { info, response };
-    },
-    async stop(channel) {
-      const info = resolve(channel);
-      const response = await requestImpl('POST', `${info.aompPath}/stop`);
-      return { info, response };
-    },
-    async status(channel) {
-      const info = resolve(channel);
-      const response = await requestImpl('GET', `${info.aompPath}/status`);
-      return { info, response };
-    },
+    start: channel => send(channel, 'start'),
+    stop,
+    status: channel => send(channel, 'status'),
     async restart(channel) {
-      const info = resolve(channel);
-      await requestImpl('POST', `${info.aompPath}/stop`);
-      await sleep(1000);
-      const response = await requestImpl('POST', `${info.aompPath}/start`);
-      return { info, response };
+      await stop(channel);
+      return send(channel, 'start');
     }
   };
 }
 
-function printInvalidPlatform(channel, registry) {
-  const supported = getSupportedPlatformKeys(registry);
-  console.error(chalk.red(`\n[ERROR] 无效的渠道类型: ${channel}\n`));
-  if (supported.length > 0) {
-    console.log(chalk.gray(`支持的渠道: ${supported.join(', ')}\n`));
-  }
-}
-
-/**
- * 启动代理
- */
-async function handleProxyStart(channel, dependencies = {}) {
+async function runProxyCommand(action, channel, dependencies) {
   const control = createProxyControl(dependencies);
-  let channelInfo;
   try {
-    channelInfo = control.resolve(channel);
-  } catch (error) {
-    printInvalidPlatform(channel, dependencies.registry);
-    process.exit(1);
-    return;
-  }
-
-  console.log(chalk.cyan(`\n[START] ${channelInfo.startAction || '启动'} ${getServiceLabel(channelInfo)}...\n`));
-
-  const uiRunning = await control.checkUIService();
-  if (!uiRunning) {
-    console.error(chalk.red('[ERROR] UI 服务未运行\n'));
-    console.log(chalk.yellow('[TIP] 请先启动 UI 服务:'));
-    console.log(chalk.gray('   ') + chalk.cyan('ctx start') + chalk.gray('  或  ') + chalk.cyan('ctx ui\n'));
-    process.exit(1);
-    return;
-  }
-
-  try {
-    const { response } = await control.start(channel);
-    const payload = response.data || {};
-
-    if (payload.success) {
-      console.log(chalk.green(`[OK] ${channelInfo.startedMessage || `${channelInfo.name} ${getProxyLabel(channelInfo)}已启动`}\n`));
-      console.log(chalk.gray(`${channelInfo.icon} ${channelInfo.portLabel || '代理端口'}: ${payload.port}`));
-      console.log(chalk.gray(`[NET] ${channelInfo.addressLabel || '代理地址'}: http://localhost:${payload.port}\n`));
-    } else {
-      console.error(chalk.red(`[ERROR] 启动失败: ${payload.message || payload.error || 'Unknown error'}\n`));
-      process.exit(1);
-    }
-  } catch (error) {
-    if (error.code === 'ECONNREFUSED') {
-      console.error(chalk.red('[ERROR] 无法连接到 UI 服务\n'));
-      console.log(chalk.yellow('[TIP] 请确保 UI 服务正在运行: ') + chalk.cyan('ctx start\n'));
-    } else {
-      console.error(chalk.red(`[ERROR] 启动失败: ${error.message}\n`));
-    }
-    process.exit(1);
-  }
-}
-
-/**
- * 停止代理
- */
-async function handleProxyStop(channel, dependencies = {}) {
-  const control = createProxyControl(dependencies);
-  let channelInfo;
-  try {
-    channelInfo = control.resolve(channel);
-  } catch (error) {
-    printInvalidPlatform(channel, dependencies.registry);
-    process.exit(1);
-    return;
-  }
-
-  console.log(chalk.cyan(`\n[STOP]  ${channelInfo.stopAction || '停止'} ${getServiceLabel(channelInfo)}...\n`));
-
-  const uiRunning = await control.checkUIService();
-  if (!uiRunning) {
-    console.error(chalk.red('[ERROR] UI 服务未运行，无法停止代理\n'));
-    process.exit(1);
-    return;
-  }
-
-  try {
-    const { response } = await control.stop(channel);
-    const payload = response.data || {};
-
-    if (payload.success) {
-      console.log(chalk.green(`[OK] ${channelInfo.stoppedMessage || `${channelInfo.name} ${getProxyLabel(channelInfo)}已停止`}\n`));
-    } else {
-      console.error(chalk.red(`[ERROR] 停止失败: ${payload.message || payload.error || 'Unknown error'}\n`));
-      process.exit(1);
-    }
-  } catch (error) {
-    console.error(chalk.red(`[ERROR] 停止失败: ${error.message}\n`));
-    process.exit(1);
-  }
-}
-
-/**
- * 重启代理
- */
-async function handleProxyRestart(channel, dependencies = {}) {
-  const control = createProxyControl(dependencies);
-  let channelInfo;
-  try {
-    channelInfo = control.resolve(channel);
-  } catch (error) {
-    printInvalidPlatform(channel, dependencies.registry);
-    process.exit(1);
-    return;
-  }
-
-  console.log(chalk.cyan(`\n[SYNC] ${channelInfo.restartAction || '重启'} ${getServiceLabel(channelInfo)}...\n`));
-  const uiRunning = await control.checkUIService();
-  if (!uiRunning) {
-    console.error(chalk.red('[ERROR] UI 服务未运行，无法重启代理\n'));
-    process.exit(1);
-    return;
-  }
-
-  try {
-    const { response } = await control.restart(channel);
-    const payload = response.data || {};
-    if (!payload.success) {
-      console.error(chalk.red(`[ERROR] 重启失败: ${payload.message || payload.error || 'Unknown error'}\n`));
-      process.exit(1);
+    // 先检查所选平台的状态，不能把其他平台的可用性当作成功依据。
+    const { info, response } = await control.status(channel);
+    const state = response.data.proxy || response.data;
+    if (action === 'status') {
+      console.log(chalk.cyan(getServiceLabel(info)));
+      console.log(state.running
+        ? chalk.green(`[OK] ${info.runningText || '运行中'}`)
+        : chalk.gray('[STOP] 未运行'));
+      if (state.running && state.port) console.log(`${info.portLabel || '端口'}: ${state.port}`);
+      if (state.running && state.runtime) console.log(`运行时长: ${formatRuntime(state.runtime)}`);
       return;
     }
-    console.log(chalk.green(`[OK] ${channelInfo.startedMessage || `${channelInfo.name} ${getProxyLabel(channelInfo)}已重启`}\n`));
+
+    const result = await control[action](channel);
+    if (action === 'stop') {
+      console.log(chalk.green(`[OK] ${info.stoppedMessage || `${getServiceLabel(info)}已停止`}`));
+      return;
+    }
+    const check = await control.status(channel);
+    const current = check.response.data.proxy || check.response.data;
+    if (!current.running) throw new Error(`${getServiceLabel(info)}未运行`);
+    console.log(chalk.green(`[OK] ${info.startedMessage || `${getServiceLabel(info)}已启动`}`));
+    const port = current.port || result.response.data.port;
+    if (port) console.log(`${info.portLabel || '代理端口'}: ${port}`);
   } catch (error) {
-    console.error(chalk.red(`[ERROR] 重启失败: ${error.message}\n`));
-    process.exit(1);
+    if (error.code === 'ECONNREFUSED') {
+      throw new Error('无法连接到 UI 服务，请先运行 ctx ui 或 ctx start');
+    }
+    if (error.code === 'INVALID_PLATFORM') {
+      throw new Error(`无效的平台: ${channel}，支持的平台: ${getSupportedPlatformKeys(dependencies?.registry).join(', ')}`);
+    }
+    throw error;
   }
 }
 
-/**
- * 查看代理状态
- */
-async function handleProxyStatus(channel, dependencies = {}) {
-  const control = createProxyControl(dependencies);
-  let channelInfo;
-  try {
-    channelInfo = control.resolve(channel);
-  } catch (error) {
-    printInvalidPlatform(channel, dependencies.registry);
-    process.exit(1);
-    return;
-  }
+function handleProxyStart(channel, dependencies) {
+  return runProxyCommand('start', channel, dependencies);
+}
 
-  const uiRunning = await control.checkUIService();
-  if (!uiRunning) {
-    console.log(chalk.bold.cyan(`\n╔======================================╗`));
-    console.log(chalk.bold.cyan(`║      ${getServiceLabel(channelInfo)}状态           ║`));
-    console.log(chalk.bold.cyan(`╚======================================╝\n`));
-    console.log(chalk.gray('  [ERROR] UI 服务未运行\n'));
-    console.log(chalk.yellow('[TIP] 请先启动 UI 服务: ') + chalk.cyan('ctx start\n'));
-    return;
-  }
+function handleProxyStop(channel, dependencies) {
+  return runProxyCommand('stop', channel, dependencies);
+}
 
-  try {
-    const { response } = await control.status(channel);
-    const payload = response.data || {};
-    const status = payload.proxy || payload;
+function handleProxyRestart(channel, dependencies) {
+  return runProxyCommand('restart', channel, dependencies);
+}
 
-    console.log(chalk.bold.cyan(`\n╔======================================╗`));
-    console.log(chalk.bold.cyan(`║      ${getServiceLabel(channelInfo)}状态           ║`));
-    console.log(chalk.bold.cyan(`╚======================================╝\n`));
-
-    if (status.running) {
-      console.log(chalk.green(`  [OK] 状态: ${channelInfo.runningText || '运行中'}`));
-      console.log(chalk.gray(`  ${channelInfo.icon} ${channelInfo.portLabel || '端口'}: ${status.port}`));
-      console.log(chalk.gray(`  [NET] ${channelInfo.addressLabel || '地址'}: http://localhost:${status.port}`));
-      if (status.runtime) {
-        console.log(chalk.gray(`  [TIMER]  运行时长: ${formatRuntime(status.runtime)}`));
-      }
-    } else {
-      console.log(chalk.gray(`  [ERROR] 状态: ${channelInfo.stoppedText || '未运行'}`));
-    }
-
-    console.log(chalk.bold('\n[TIP] 提示:'));
-    console.log(chalk.gray('  • 使用 ') + chalk.cyan(`ctx ${channel} start`) + chalk.gray(` ${channelInfo.startTip || '启动代理'}`));
-    console.log(chalk.gray('  • 使用 ') + chalk.cyan(`ctx logs ${channel}`) + chalk.gray(' 查看日志'));
-    console.log(chalk.gray('  • 使用 ') + chalk.cyan(`ctx stats ${channel}`) + chalk.gray(' 查看统计\n'));
-  } catch (error) {
-    console.error(chalk.red(`[ERROR] 查询状态失败: ${error.message}\n`));
-    process.exit(1);
-  }
+function handleProxyStatus(channel, dependencies) {
+  return runProxyCommand('status', channel, dependencies);
 }
 
 function getServiceLabel(channelInfo) {
   return channelInfo.serviceLabel || `${channelInfo.name} 代理服务`;
-}
-
-function getProxyLabel(channelInfo) {
-  return channelInfo.proxyLabel || '代理';
 }
 
 function formatRuntime(ms) {

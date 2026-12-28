@@ -6,7 +6,7 @@ const path = require('path');
  * @param {string} projectPath - 项目路径
  * @returns {Object} 检查结果
  */
-function ensureProjectClaudeDir(projectPath) {
+function ensureProjectClaudeDir(projectPath, { repair = true } = {}) {
   try {
     const claudeDir = path.join(projectPath, '.claude');
     const sessionsDir = path.join(claudeDir, 'sessions');
@@ -20,7 +20,7 @@ function ensureProjectClaudeDir(projectPath) {
     };
 
     // 如果目录不存在，自动创建
-    if (!result.sessionsDirExists) {
+    if (repair && !result.sessionsDirExists) {
       try {
         fs.mkdirSync(sessionsDir, { recursive: true });
         result.created = true;
@@ -47,16 +47,17 @@ function ensureProjectClaudeDir(projectPath) {
  * @param {Array} projects - 项目列表
  * @returns {Object} 汇总结果
  */
-function healthCheckAllProjects(projects) {
+function healthCheckAllProjects(projects, { repair = true } = {}) {
   const results = [];
   let checkedCount = 0;
   let createdCount = 0;
   let errorCount = 0;
+  let missing = 0;
 
   for (const project of projects) {
     if (!project.fullPath) continue;
 
-    const result = ensureProjectClaudeDir(project.fullPath);
+    const result = ensureProjectClaudeDir(project.fullPath, { repair });
     results.push(result);
     checkedCount++;
 
@@ -65,6 +66,8 @@ function healthCheckAllProjects(projects) {
     }
     if (result.error) {
       errorCount++;
+    } else if (!result.sessionsDirExists) {
+      missing++;
     }
   }
 
@@ -73,7 +76,8 @@ function healthCheckAllProjects(projects) {
       total: checkedCount,
       created: createdCount,
       errors: errorCount,
-      healthy: checkedCount - errorCount
+      ...(!repair && { missing }),
+      healthy: checkedCount - errorCount - missing
     },
     results
   };

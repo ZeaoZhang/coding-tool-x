@@ -1,340 +1,99 @@
 <template>
-  <div class="panel-card logs-panel">
-    <div class="panel-header">
-      <n-icon :size="20" color="#18a058">
-        <RadioOutline />
-      </n-icon>
-      <h3 class="panel-title">Real-time Logs</h3>
-      <div class="header-actions">
-        <n-checkbox v-model:checked="autoScroll" size="small">
-          Auto Scroll
-        </n-checkbox>
-        <n-button text size="tiny" @click="clearLogs">
-          <template #icon>
-            <n-icon><TrashOutline /></n-icon>
-          </template>
-        </n-button>
-      </div>
+  <section aria-labelledby="logs-heading">
+    <div class="table-toolbar">
+      <h2 id="logs-heading">实时日志</h2>
+      <span>{{ entries.length }} 条</span>
+      <select v-model="source" aria-label="日志平台">
+        <option value="">全部监控平台</option>
+        <option v-for="p in platforms" :key="p.key" :value="p.key">{{ p.label }}</option>
+      </select>
+      <label><input v-model="errorsOnly" aria-label="仅看异常" type="checkbox" />仅看异常</label>
     </div>
-
-    <div class="logs-container" ref="logsContainer">
-      <div v-if="logs.length === 0" class="empty-state">
-        <n-icon :size="48" color="var(--text-tertiary)">
-          <DocumentTextOutline />
-        </n-icon>
-        <n-text depth="3">No logs yet</n-text>
-        <n-text depth="3" style="font-size: 12px;">Logs will appear here when requests are made</n-text>
-      </div>
-
-      <div v-for="log in logs" :key="log.id" class="log-entry" :class="log.type">
-        <div class="log-header">
-          <div class="log-status" :class="log.status">
-            <div class="status-dot"></div>
-          </div>
-          <div class="log-time">{{ formatTime(log.timestamp) }}</div>
-          <div class="log-channel" :class="log.channel">
-            <span class="channel-badge">{{ log.channelType }}</span>
-            <span class="channel-name">{{ log.channelName }}</span>
-          </div>
-        </div>
-
-        <div class="log-content">
-          <div class="log-method">
-            <n-tag :type="log.status === 'success' ? 'success' : 'error'" size="small">
-              {{ log.method }}
-            </n-tag>
-            <span class="log-path">{{ log.originalModel ? `${log.originalModel} → ${log.path}` : log.path }}</span>
-            <n-tag :type="log.status === 'success' ? 'success' : 'error'" size="small">
-              {{ log.statusCode }}
-            </n-tag>
-          </div>
-
-          <div class="log-details">
-            <div class="detail-item">
-              <n-text depth="3" style="font-size: 11px;">Input: {{ formatTokens(log.tokens?.input || 0) }}</n-text>
-            </div>
-            <div class="detail-item">
-              <n-text depth="3" style="font-size: 11px;">Output: {{ formatTokens(log.tokens?.output || 0) }}</n-text>
-            </div>
-            <div class="detail-item">
-              <n-text depth="3" style="font-size: 11px;">Cost: ${{ (log.cost || 0).toFixed(4) }}</n-text>
-            </div>
-            <div class="detail-item">
-              <n-text depth="3" style="font-size: 11px;">Duration: {{ log.duration }}ms</n-text>
-            </div>
-          </div>
-
-          <div v-if="log.error" class="log-error">
-            <n-text type="error" style="font-size: 12px;">{{ log.error }}</n-text>
-          </div>
-        </div>
-      </div>
+    <div class="table-scroll" tabindex="0" aria-label="请求日志明细">
+      <table aria-label="实时日志">
+        <thead><tr>
+          <th scope="col">时间</th><th scope="col">平台</th><th scope="col">状态</th>
+          <th scope="col">渠道</th><th scope="col">模型</th>
+          <th scope="col" class="number">输入</th><th scope="col" class="number">输出</th>
+          <th scope="col" class="number">总 Tokens</th><th scope="col" class="number">费用 / USD</th>
+        </tr></thead>
+        <tbody>
+          <tr v-if="!entries.length"><td colspan="9" class="empty">
+            {{ errorsOnly ? '暂无异常日志' : '暂无请求日志' }}
+          </td></tr>
+          <tr v-for="{ log, platform, failed } in entries" :key="`${platform.key}:${log.id}`">
+            <td>{{ log.time || clock.format(log.timestamp) }}</td>
+            <td>{{ platform.label }}</td>
+            <td><span :class="{ failure: failed }">{{ failed ? '失败' : '成功' }} {{ log.statusCode || '' }}</span></td>
+            <td class="description">{{ log.channel === 'Unknown' ? '—' : log.channel }}</td>
+            <td class="description">
+              <template v-if="log.originalModel && log.originalModel !== log.model">{{ log.originalModel }} → </template>
+              {{ log.model || '—' }}
+            </td>
+            <td class="number">{{ log.usageMissing ? '—' : count(log.tokens?.input) }}</td>
+            <td class="number">{{ log.usageMissing ? '—' : count(log.tokens?.output) }}</td>
+            <td class="number">{{ log.usageMissing ? '—' : count(log.tokens?.total) }}</td>
+            <td class="number">{{ log.usageMissing ? '—' : cost(log.cost) }}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-  </div>
+  </section>
 </template>
 
 <script setup>
-import { ref, computed, nextTick, watch } from 'vue'
-import { NIcon, NText, NTag, NCheckbox, NButton } from 'naive-ui'
-import { RadioOutline, TrashOutline, DocumentTextOutline } from '@vicons/ionicons5'
+import { computed, ref, watch } from 'vue'
 import { useGlobalState } from '../../composables/useGlobalState'
-import { useEnabledCliPlatforms } from '../../composables/useEnabledCliPlatforms'
+import { count, cost } from './monitorFormat'
 
-const { logsBySource, clearLogsState, logLimit } = useGlobalState()
-const { enabledKeys } = useEnabledCliPlatforms()
+const props = defineProps({ platforms: { type: Array, required: true } })
+const { logsBySource, logLimit } = useGlobalState()
+const source = ref('')
+const errorsOnly = ref(false)
+const clock = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'medium', hour12: false })
 
-const autoScroll = ref(true)
-const logsContainer = ref(null)
-
-function normalizeLog(log) {
-  return {
-    id: log.id,
-    timestamp: log.timestamp || Date.now(),
-    channelType: log.source || 'unknown',
-    channelName: log.channel || 'Unknown',
-    method: 'REQUEST',
-    path: log.model || 'N/A',
-    originalModel: log.originalModel || null,
-    status: 'success',
-    statusCode: '200',
-    tokens: log.tokens || {},
-    cost: log.cost || 0,
-    duration: log.duration || 0,
-    error: log.type === 'action' ? null : log.error || null,
-    type: log.type || 'log'
-  }
-}
-
-const logs = computed(() => {
-  const merged = enabledKeys.value.flatMap((key) => (
-    (logsBySource.value[key] || []).map(normalizeLog)
-  ))
-  return merged
-    .filter(log => log.type !== 'action')
-    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-    .slice(0, logLimit.value)
+watch(() => props.platforms, platforms => {
+  if (!platforms.some(p => p.key === source.value)) source.value = ''
 })
 
-function formatTime(timestamp) {
-  const date = new Date(timestamp)
-  return date.toLocaleTimeString('en-US', { hour12: false })
-}
-
-function formatTokens(num) {
-  if (num >= 1000) {
-    return (num / 1000).toFixed(1) + 'K'
-  }
-  return num.toString()
-}
-
-watch(logs, () => {
-  if (!autoScroll.value) return
-  nextTick(() => {
-    if (logsContainer.value) {
-      logsContainer.value.scrollTop = 0
+const entries = computed(() => {
+  const result = []
+  for (const platform of props.platforms) {
+    if (source.value && source.value !== platform.key) continue
+    for (const log of logsBySource.value[platform.key] || []) {
+      if (log.type === 'action' || log.action) continue
+      const failed = log.status === 'error' || log.statusCode >= 400 || Boolean(log.error)
+      if (errorsOnly.value && !failed) continue
+      result.push({ platform, log, failed })
     }
-  })
+  }
+  result.sort((a, b) => b.log.timestamp - a.log.timestamp)
+  return result.slice(0, logLimit.value)
 })
-
-function clearLogs() {
-  clearLogsState()
-}
 </script>
 
+<style scoped src="./monitor.css"></style>
 <style scoped>
-.panel-card {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-primary);
-  border-radius: 12px;
-  padding: 20px;
-}
-
-.logs-panel {
-  display: flex;
-  flex-direction: column;
-  height: 600px;
-}
-
-.panel-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.panel-title {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 0;
-  flex: 1;
-  color: var(--text-primary);
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.logs-container {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-right: 8px;
-}
-
-.logs-container::-webkit-scrollbar {
-  width: 6px;
-}
-
-.logs-container::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.logs-container::-webkit-scrollbar-thumb {
-  background: var(--border-primary);
-  border-radius: 3px;
-}
-
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 60px 20px;
-  text-align: center;
-}
-
-.log-entry {
-  background: var(--bg-primary);
-  border: 1px solid var(--border-primary);
-  border-left: 3px solid var(--border-primary);
-  border-radius: 6px;
-  padding: 12px;
-  transition: all 0.2s ease;
-}
-
-.log-entry:hover {
-  border-left-color: #18a058;
-}
-
-.log-entry.success {
-  border-left-color: #18a058;
-}
-
-.log-entry.error {
-  border-left-color: #d03050;
-}
-
-.log-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.log-status {
-  display: flex;
-  align-items: center;
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--border-secondary);
-}
-
-.log-status.success .status-dot {
-  background: #18a058;
-  box-shadow: 0 0 8px rgba(24, 160, 88, 0.5);
-}
-
-.log-status.error .status-dot {
-  background: #d03050;
-  box-shadow: 0 0 8px rgba(208, 48, 80, 0.5);
-}
-
-.log-time {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  font-family: 'Monaco', 'Courier New', monospace;
-}
-
-.log-channel {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.table-scroll { max-height: 65vh; }
+select {
   margin-left: auto;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
 }
-
-.channel-badge {
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--border-primary);
-  color: var(--text-secondary);
-}
-
-.log-channel.claude .channel-badge {
-  background: rgba(24, 160, 88, 0.2);
-  color: #18a058;
-}
-
-.log-channel.codex .channel-badge {
-  background: rgba(59, 130, 246, 0.2);
-  color: #3b82f6;
-}
-
-.log-channel.gemini .channel-badge {
-  background: rgba(168, 85, 247, 0.2);
-  color: #a855f7;
-}
-
-.channel-name {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.log-content {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.log-method {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.log-path {
-  font-family: 'Monaco', 'Courier New', monospace;
-  color: var(--text-secondary);
-  flex: 1;
-}
-
-.log-details {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.detail-item {
-  display: flex;
-  align-items: center;
-}
-
-.log-error {
-  margin-top: 4px;
-  padding: 6px 8px;
-  background: rgba(208, 48, 80, 0.1);
-  border-radius: 4px;
+label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+input { accent-color: var(--primary-color); margin: 0; }
+.failure { color: #be3c34; font-weight: 600; }
+[data-theme="dark"] .failure { color: #ff988e; }
+.description { min-width: 8em; max-width: 20em; white-space: normal; overflow-wrap: anywhere; }
+.empty { text-align: center; color: var(--text-secondary); padding-block: 36px; }
+@container (max-width: 660px) {
+  .table-toolbar { gap: 8px; }
+  select { padding-inline: 5px; }
+  .table-toolbar > span { display: none; }
 }
 </style>

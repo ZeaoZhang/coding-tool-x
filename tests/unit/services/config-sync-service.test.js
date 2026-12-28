@@ -42,6 +42,12 @@ function writeFile(filePath, content) {
 }
 
 describe('ConfigSyncService scanning and stats', () => {
+  test('listing an uninstalled CLI leaves the native root absent', () => {
+    const service = new ConfigSyncService();
+    expect(service.getAvailableConfigs('global')).toEqual({ agents: [], commands: [], skills: [] });
+    expect(fs.existsSync(globalClaudeDir)).toBe(false);
+  });
+
   test('scans global skills, agents and commands with metadata', () => {
     writeFile(path.join(globalClaudeDir, 'skills', 'review-skill', 'SKILL.md'), '---\nname: "Review Skill"\ndescription: "Helpful"\n---\nBody');
     writeFile(path.join(globalClaudeDir, 'skills', 'review-skill', 'docs', 'guide.md'), '# Guide');

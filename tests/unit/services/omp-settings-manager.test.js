@@ -5,6 +5,7 @@ const yaml = require('js-yaml');
 
 const MANAGER_PATH = require.resolve('../../../src/platforms/drivers/omp/native-config-implementation');
 const OMP_CONFIG_PATH = require.resolve('../../../src/platforms/drivers/omp/config');
+const PATHS_PATH = require.resolve('../../../src/config/paths');
 
 let testDir;
 let paths;
@@ -20,6 +21,10 @@ beforeEach(() => {
     managedProviderExtension: path.join(testDir, 'extensions', 'coding-tool-x-provider.ts')
   };
 
+  require.cache[PATHS_PATH] = {
+    id: PATHS_PATH, filename: PATHS_PATH, loaded: true,
+    exports: { PATHS: { storage: path.join(testDir, 'storage') } }
+  };
   delete require.cache[MANAGER_PATH];
   require.cache[OMP_CONFIG_PATH] = {
     id: OMP_CONFIG_PATH,
@@ -35,6 +40,7 @@ beforeEach(() => {
 afterEach(() => {
   delete require.cache[MANAGER_PATH];
   delete require.cache[OMP_CONFIG_PATH];
+  delete require.cache[PATHS_PATH];
   fs.rmSync(testDir, { recursive: true, force: true });
 });
 

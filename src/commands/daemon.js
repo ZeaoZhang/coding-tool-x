@@ -1,12 +1,12 @@
 const fs = require('fs');
-const pm2 = require('pm2');
+const { randomUUID } = require('crypto');
 const path = require('path');
 const chalk = require('chalk');
 const { loadConfig } = require('../config/loader');
-const { PATHS, ensureStorageDirMigrated } = require('../config/paths');
+const { PATHS } = require('../config/paths');
 const {
   findProcessByPort,
-  killProcessByPort,
+  isPortInUse,
   waitForPortRelease,
   getPortToolIssue,
   formatPortToolIssue
@@ -14,6 +14,8 @@ const {
 const { hasHostFlag } = require('../utils/cli-flags');
 const { getPlatformRegistry, getPlatformRuntime } = require('../platforms/runtime');
 const PM2_APP_NAME = 'cc-tool';
+const ENTRY = path.join(__dirname, '../index.js');
+let pm2;
 const STARTUP_LOG_FILE = 'cc-tool-out.log';
 const CURRENT_PM2_FORK_PATH = resolveCurrentPm2ForkPath();
 
@@ -29,6 +31,7 @@ function resolveCurrentPm2ForkPath() {
  * 连接到 PM2
  */
 function connectPM2() {
+  pm2 = require('pm2');
   return new Promise((resolve, reject) => {
     pm2.connect((err) => {
       if (err) {
@@ -62,48 +65,77 @@ function getProcessList() {
   });
 }
 
-function stopPM2Process(name) {
+function pm2Action(action, target) {
   return new Promise((resolve, reject) => {
-    pm2.stop(name, (err) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    });
+    pm2[action](target, err => err ? reject(err) : resolve());
   });
 }
 
-function deletePM2Process(name) {
-  return new Promise((resolve, reject) => {
-    pm2.delete(name, (err) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    });
-  });
+function instanceFile(id) {
+  if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('无效的后台实例 ID');
+  return path.join(PATHS.logs, `daemon-${id}.json`);
 }
 
-function restartPM2Process(name) {
-  return new Promise((resolve, reject) => {
-    pm2.restart(name, (err) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    });
-  });
+// PM2 的 online 早于 listen，stop 成功也不代表子进程完成了清理。
+function recordDaemonState(state) {
+  const id = process.env.CC_TOOL_INSTANCE_ID;
+  if (!id || !process.argv.includes('--daemon')) return;
+  const target = instanceFile(id);
+  const temp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, state }), { mode: 0o600, flag: 'wx' });
+  fs.renameSync(temp, target);
 }
 
-/**
- * 获取 Coding-Tool 进程
- */
+function instanceId(proc) {
+  return proc.pm2_env.CC_TOOL_INSTANCE_ID || proc.pm2_env.env?.CC_TOOL_INSTANCE_ID;
+}
+
+function readDaemonState(proc) {
+  const id = instanceId(proc);
+  if (!id) return null;
+  try {
+    const record = JSON.parse(fs.readFileSync(instanceFile(id), 'utf8'));
+    return record.pid === proc.pid ? record.state : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function identityError() {
+  return new Error('无法验证 cc-tool 的 PM2 实例归属，拒绝操作。请检查 pm2 list、ctx status 和 ctx port');
+}
+
 async function getCCToolProcess() {
   const list = await getProcessList();
-  return list.find(proc => proc.name === PM2_APP_NAME);
+  const matches = list.filter(proc => proc.name === PM2_APP_NAME);
+  if (!matches.length) return null;
+  const [proc] = matches;
+  const { pm_exec_path: script, args, pm_id: envId } = proc.pm2_env || {};
+  if (matches.length !== 1 || !Number.isSafeInteger(proc.pm_id) || proc.pm_id < 0 ||
+      (envId != null && envId !== proc.pm_id) ||
+      list.some(other => other !== proc && other.pm_id === proc.pm_id) ||
+      !script || path.normalize(script) !== ENTRY || !Array.isArray(args) ||
+      args[0] !== 'ui' || args[1] !== '--daemon' ||
+      args.slice(2).some(arg => !['--host', '--hosts', '--https'].includes(arg))) {
+    throw identityError();
+  }
+  return proc;
+}
+
+function processPort(proc, config) {
+  const port = Number(proc.pm2_env.CC_TOOL_PORT ?? proc.pm2_env.env?.CC_TOOL_PORT ?? config.ports?.webUI ?? 19999);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw identityError();
+  return port;
+}
+
+function verifiedOnline(proc, port) {
+  if (proc.pm2_env.status !== 'online' || !Number.isSafeInteger(proc.pid) || proc.pid <= 0) return false;
+  const ownsPort = isPortOwnedByPid(port, proc.pid);
+  // 旧版本没有实例回执，只能在 PID 与端口明确匹配时操作。
+  return instanceId(proc)
+    ? readDaemonState(proc) === 'ready' && shouldTreatPortOwnershipAsReady(ownsPort)
+    : ownsPort === true;
 }
 
 function sleep(ms) {
@@ -170,18 +202,6 @@ function detectStalePm2RuntimeIssue(logText = '', currentForkPath = CURRENT_PM2_
   };
 }
 
-function updatePM2Daemon() {
-  return new Promise((resolve, reject) => {
-    pm2.update((err, result) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
 function dumpPM2State(options = {}) {
   const timeoutMs = options.timeoutMs || 2000;
   const force = options.force === true;
@@ -207,20 +227,10 @@ function dumpPM2State(options = {}) {
   });
 }
 
-async function finalizePM2Session(options = {}) {
-  const shouldPersist = options.persist === true;
-  if (shouldPersist) {
-    const result = await dumpPM2State({
-      timeoutMs: options.timeoutMs,
-      force: options.force === true
-    });
-    if (result.err) {
-      console.log(chalk.yellow(`[WARN]  保存 PM2 状态失败: ${result.err.message}`));
-    } else if (result.timedOut) {
-      console.log(chalk.yellow('[WARN]  保存 PM2 状态超时，继续关闭 CLI 连接'));
-    }
-  }
-  disconnectPM2();
+async function persistState(force) {
+  const { err, timedOut } = await dumpPM2State({ force });
+  if (err) throw err;
+  if (timedOut) throw new Error('保存 PM2 状态超时');
 }
 
 function isPortOwnedByPid(port, pid) {
@@ -251,16 +261,12 @@ function shouldTreatPortOwnershipAsReady(ownsPort) {
 }
 
 function shouldStopPM2Process(status) {
-  return !['stopped', 'errored', 'stopping', 'launching'].includes(String(status || '').toLowerCase());
+  return status === 'online';
 }
 
 function listProxyPlatforms(registry = getPlatformRegistry()) {
   if (!registry || typeof registry.list !== 'function') return [];
-  try {
-    return registry.list({ enabledOnly: true }).filter(platform => platform && platform.key);
-  } catch (_) {
-    return [];
-  }
+  return registry.list({ enabledOnly: true }).filter(platform => platform && platform.key);
 }
 
 function getPlatformPort(platform, config = {}) {
@@ -268,7 +274,7 @@ function getPlatformPort(platform, config = {}) {
   return configured || platform.defaultPort || null;
 }
 
-async function getProxyStatusEntries({ registry = getPlatformRegistry(), runtime = getPlatformRuntime(), config = loadConfig() } = {}) {
+async function getProxyStatusEntries({ registry = getPlatformRegistry(), runtime, control, config = loadConfig() } = {}) {
   const entries = [];
   for (const platform of listProxyPlatforms(registry)) {
     const context = {
@@ -277,23 +283,18 @@ async function getProxyStatusEntries({ registry = getPlatformRegistry(), runtime
       operation: 'status'
     };
     try {
-      const driver = runtime && typeof runtime.getDriver === 'function'
-        ? runtime.getDriver(platform.key, 'proxy')
-        : null;
-      if (!driver || (typeof driver.status === 'string' && driver.status !== 'ok')) {
-        entries.push({ platform, state: { status: 'unsupported', ...context }, port: getPlatformPort(platform, config) });
-        continue;
-      }
-      if (typeof driver.status !== 'function') {
-        entries.push({ platform, state: { status: 'unsupported', ...context }, port: getPlatformPort(platform, config) });
-        continue;
-      }
-      const state = await Promise.resolve(driver.status());
-      if (state && typeof state.status === 'string' && state.status !== 'ok') {
-        entries.push({ platform, state: { ...state, ...context }, port: getPlatformPort(platform, config) });
+      let state;
+      if (control) {
+        const capability = registry.getCapability(platform.key, 'proxy');
+        if (capability && capability !== 'unsupported') {
+          const { response } = await control.status(platform.key);
+          state = response.data.proxy || response.data;
+        }
       } else {
-        entries.push({ platform, state: state || {}, port: getPlatformPort(platform, config) });
+        const driver = (runtime || getPlatformRuntime()).getDriver(platform.key, 'proxy');
+        if (typeof driver?.status === 'function') state = await driver.status();
       }
+      entries.push({ platform, state: state || { status: 'unsupported', ...context }, port: getPlatformPort(platform, config) });
     } catch (error) {
       entries.push({
         platform,
@@ -318,134 +319,43 @@ function getManagedPorts(config = loadConfig(), registry = getPlatformRegistry()
   return ports.filter((port, index, list) => Number.isInteger(port) && port > 0 && list.indexOf(port) === index);
 }
 
-async function cleanupManagedPorts(config = loadConfig(), options = {}) {
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 3000;
-  const ports = getManagedPorts(config);
-  const released = [];
-  const forced = [];
-  const stillInUse = [];
-
-  for (const port of ports) {
-    if (await waitForPortRelease(port, timeoutMs)) {
-      released.push(port);
-      continue;
+async function removeManagedProcess(proc, config) {
+  const id = proc.pm_id;
+  const token = instanceId(proc);
+  const online = shouldStopPM2Process(proc.pm2_env.status);
+  if (online) {
+    if (!verifiedOnline(proc, processPort(proc, config))) throw identityError();
+    await pm2Action('stop', id);
+    if (token && readDaemonState(proc) !== 'stopped') {
+      throw new Error('后台进程未确认安全退出，请检查 ctx logs ui 和 ctx restore --list');
     }
-
-    const killed = killProcessByPort(port);
-    if (killed) {
-      forced.push(port);
-      if (await waitForPortRelease(port, timeoutMs)) {
-        released.push(port);
-        continue;
-      }
-    }
-
-    stillInUse.push(port);
   }
 
-  return {
-    ports,
-    released,
-    forced,
-    stillInUse,
-    toolIssue: getPortToolIssue()
-  };
+  const stopped = await getCCToolProcess();
+  if (!stopped || stopped.pm_id !== id || instanceId(stopped) !== token ||
+      !['stopped', 'errored'].includes(stopped.pm2_env.status) ||
+      (stopped.pid != null && stopped.pid !== 0)) {
+    throw identityError();
+  }
+  if (online && (stopped.pm2_env.status !== 'stopped' || Number(stopped.pm2_env.exit_code || 0) !== 0)) {
+    throw new Error('后台进程异常退出，请检查 ctx logs ui');
+  }
+  await pm2Action('delete', id);
+  if (await getCCToolProcess()) throw new Error('PM2 实例仍存在，停止失败');
+  if (token) fs.rmSync(instanceFile(token), { force: true });
+  await persistState(true);
 }
 
-async function stopAllManagedInstances(existingProcess, config = loadConfig()) {
-  const warnings = [];
-  const hadPM2Process = Boolean(existingProcess);
-  const status = existingProcess?.pm2_env?.status || 'unknown';
-
-  if (existingProcess) {
-    if (shouldStopPM2Process(status)) {
-      try {
-        await stopPM2Process(PM2_APP_NAME);
-      } catch (err) {
-        warnings.push(`停止 PM2 进程失败: ${err.message}`);
-      }
-    }
-
-    try {
-      await deletePM2Process(PM2_APP_NAME);
-    } catch (err) {
-      warnings.push(`删除 PM2 进程记录失败: ${err.message}`);
-    }
+async function waitForServiceReady(port, token, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const proc = await getCCToolProcess();
+    if (!proc || instanceId(proc) !== token) throw identityError();
+    if (['stopped', 'errored'].includes(proc.pm2_env.status)) return false;
+    if (readDaemonState(proc) === 'ready' && verifiedOnline(proc, port)) return true;
+    await sleep(300);
   }
-
-  const cleanup = await cleanupManagedPorts(config, { timeoutMs: 3000 });
-
-  return {
-    hadPM2Process,
-    pm2Status: status,
-    cleanup,
-    warnings
-  };
-}
-
-function printStopResult(result) {
-  const { hadPM2Process, cleanup, warnings } = result;
-  const stoppedAny = hadPM2Process || cleanup.forced.length > 0;
-
-  if (stoppedAny) {
-    console.log(chalk.green('\n[OK] Coding-Tool 服务已停止\n'));
-  } else {
-    console.log(chalk.yellow('\n[WARN]  服务未在运行\n'));
-  }
-
-  if (cleanup.forced.length > 0) {
-    console.log(chalk.yellow(`[WARN]  已额外清理残留端口: ${cleanup.forced.join(', ')}`));
-  }
-  if (cleanup.stillInUse.length > 0) {
-    console.log(chalk.red(`[ERROR] 以下端口仍被占用: ${cleanup.stillInUse.join(', ')}`));
-    printPortToolIssue(cleanup.toolIssue);
-    console.log(chalk.yellow('[TIP] 请检查是否有外部进程仍占用这些端口\n'));
-  }
-  warnings.forEach((warning) => {
-    console.log(chalk.yellow(`[WARN]  ${warning}`));
-  });
-}
-
-async function waitForServiceReady(port, timeoutMs = 15000, intervalMs = 500) {
-  const startAt = Date.now();
-  let lastProcess = null;
-  let stablePassCount = 0;
-  let degradedPortCheckIssue = null;
-
-  while (Date.now() - startAt < timeoutMs) {
-    lastProcess = await getCCToolProcess();
-    if (lastProcess && lastProcess.pm2_env.status === 'online') {
-      const ownsPort = isPortOwnedByPid(port, lastProcess.pid);
-      if (shouldTreatPortOwnershipAsReady(ownsPort)) {
-        // 连续多次检查通过，避免“瞬时 online 但马上崩溃”的误报
-        stablePassCount += 1;
-        if (ownsPort === null) {
-          degradedPortCheckIssue = getPortToolIssue();
-        }
-      } else {
-        degradedPortCheckIssue = getPortToolIssue();
-        stablePassCount = 0;
-      }
-
-      if (stablePassCount >= 3) {
-        return {
-          ready: true,
-          process: lastProcess,
-          degradedPortCheckIssue
-        };
-      }
-    } else {
-      stablePassCount = 0;
-    }
-    await sleep(intervalMs);
-  }
-
-  lastProcess = await getCCToolProcess();
-  return {
-    ready: false,
-    process: lastProcess,
-    degradedPortCheckIssue: degradedPortCheckIssue || getPortToolIssue()
-  };
+  return false;
 }
 
 function buildStartOptions(port, enableHost, enableHttps) {
@@ -459,14 +369,17 @@ function buildStartOptions(port, enableHost, enableHttps) {
 
   return {
     name: PM2_APP_NAME,
-    script: path.join(__dirname, '../index.js'),
+    script: ENTRY,
     args: pmArgs,
     interpreter: 'node',
     autorestart: true,
-    kill_timeout: 5000,
+    treekill: false,
+    shutdown_with_message: true,
+    kill_timeout: 15000,
     max_memory_restart: '500M',
     env: {
       NODE_ENV: 'production',
+      CC_TOOL_INSTANCE_ID: randomUUID(),
       CC_TOOL_PORT: port
     },
     output: path.join(PATHS.logs, STARTUP_LOG_FILE),
@@ -476,156 +389,45 @@ function buildStartOptions(port, enableHost, enableHttps) {
   };
 }
 
-async function attemptStartService(startOptions, port, options = {}) {
-  const allowPm2Refresh = options.allowPm2Refresh !== false;
-  const logPath = path.join(PATHS.logs, STARTUP_LOG_FILE);
-  const logOffset = getFileSize(logPath);
-
-  return new Promise((resolve, reject) => {
-    pm2.start(startOptions, async (err) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-
-      try {
-        const readyState = await waitForServiceReady(port);
-        if (readyState.ready) {
-          resolve({ ok: true, readyState });
-          return;
-        }
-
-        const recentLogText = readLogChunkSince(logPath, logOffset);
-        const staleRuntimeIssue = allowPm2Refresh ? detectStalePm2RuntimeIssue(recentLogText) : null;
-
-        if (staleRuntimeIssue) {
-          console.log(chalk.yellow('\n[WARN]  检测到 PM2 守护进程仍引用旧的 pm2 运行时，正在自动刷新...'));
-          console.log(chalk.gray(`旧路径: ${staleRuntimeIssue.missingPath}`));
-          console.log(chalk.gray(`当前路径: ${staleRuntimeIssue.currentPath}`));
-
-          await updatePM2Daemon();
-
-          const recoveredState = await waitForServiceReady(port, 5000, 500);
-          if (recoveredState.ready) {
-            resolve({
-              ok: true,
-              readyState: recoveredState,
-              recoveredFromStalePm2: staleRuntimeIssue
-            });
-            return;
-          }
-
-          try {
-            await deletePM2Process(PM2_APP_NAME);
-          } catch {
-            // ignore stale process cleanup errors; the next retry will surface real failures
-          }
-
-          resolve({
-            retry: true,
-            recoveredFromStalePm2: staleRuntimeIssue
-          });
-          return;
-        }
-
-        resolve({
-          ok: false,
-          readyState
-        });
-      } catch (checkError) {
-        reject(checkError);
-      }
-    });
-  });
-}
-
-function cleanupFailedStart() {
-  return new Promise((resolve) => {
-    pm2.delete(PM2_APP_NAME, async () => {
-      await finalizePM2Session({ persist: true });
-      resolve();
-    });
-  });
-}
-
-/**
- * 启动服务（后台）
- */
 async function handleStart() {
+  const config = loadConfig();
+  const port = config.ports?.webUI || 19999;
+  const enableHost = hasHostFlag();
+  const enableHttps = process.argv.includes('--https');
+  fs.mkdirSync(PATHS.logs, { recursive: true });
+  await connectPM2();
   try {
-    const config = loadConfig();
-    const port = config.ports?.webUI || 19999;
-    const enableHost = hasHostFlag();
-    const enableHttps = process.argv.includes('--https');
-    fs.mkdirSync(PATHS.logs, { recursive: true });
-
-    let readyState = null;
-    let recoveredFromStalePm2 = null;
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      await connectPM2();
-
-      const existing = await getCCToolProcess();
-      if (existing && existing.pm2_env.status === 'online') {
-        if (recoveredFromStalePm2) {
-          readyState = {
-            ready: true,
-            process: existing,
-            degradedPortCheckIssue: getPortToolIssue()
-          };
-          break;
-        }
-
-        console.log(chalk.yellow('\n[WARN]  服务已在运行中\n'));
-        console.log(chalk.gray(`进程 ID: ${existing.pid}`));
-        console.log(chalk.gray(`运行时长: ${formatUptime(existing.pm2_env.pm_uptime)}`));
-        console.log(chalk.gray('\n使用 ') + chalk.cyan('ctx status') + chalk.gray(' 查看详细状态'));
-        console.log(chalk.gray('使用 ') + chalk.cyan('ctx restart') + chalk.gray(' 重启服务\n'));
-        disconnectPM2();
-        return;
-      }
-
-      const startResult = await attemptStartService(
-        buildStartOptions(port, enableHost, enableHttps),
-        port,
-        { allowPm2Refresh: attempt === 0 }
-      );
-
-      if (startResult.retry) {
-        recoveredFromStalePm2 = startResult.recoveredFromStalePm2 || recoveredFromStalePm2;
-        disconnectPM2();
-        continue;
-      }
-
-      if (!startResult.ok) {
-        readyState = startResult.readyState;
-        const statusText = readyState.process?.pm2_env?.status || 'unknown';
-        console.error(chalk.red('\n[ERROR] Coding-Tool 服务启动失败，进程未就绪\n'));
-        console.error(chalk.gray(`PM2 状态: ${statusText}`));
-        printPortToolIssue(readyState.degradedPortCheckIssue);
-        console.error(chalk.yellow('[TIP] 请使用 ctx logs ui 查看详细日志\n'));
-        await cleanupFailedStart();
-        disconnectPM2();
-        process.exit(1);
-      }
-
-      readyState = startResult.readyState;
-      recoveredFromStalePm2 = startResult.recoveredFromStalePm2 || recoveredFromStalePm2;
-      break;
+    const existing = await getCCToolProcess();
+    if (existing && shouldStopPM2Process(existing.pm2_env.status)) {
+      if (!verifiedOnline(existing, processPort(existing, config))) throw identityError();
+      console.log(chalk.yellow(`服务已在运行中 (PID ${existing.pid})，使用 ctx restart 重启`));
+      return;
     }
-
-    if (!readyState || !readyState.ready) {
-      console.error(chalk.red('\n[ERROR] Coding-Tool 服务启动失败，PM2 守护进程刷新后仍未恢复\n'));
-      disconnectPM2();
-      process.exit(1);
+    if (await isPortInUse(port, enableHost ? '0.0.0.0' : '127.0.0.1')) {
+      throw new Error(`端口 ${port} 已被占用，未结束任何进程。请使用 ctx port 修改端口`);
     }
-
+    if (existing) await removeManagedProcess(existing, config);
+    const options = buildStartOptions(port, enableHost, enableHttps);
+    const token = options.env.CC_TOOL_INSTANCE_ID;
+    const logPath = path.join(PATHS.logs, STARTUP_LOG_FILE);
+    const offset = getFileSize(logPath);
+    // pm2.start 对同名应用执行 restart；不要对未知记录调用它。
+    if (await getCCToolProcess()) throw identityError();
+    await pm2Action('start', options);
+    if (!await waitForServiceReady(port, token)) {
+      const stale = detectStalePm2RuntimeIssue(readLogChunkSince(logPath, offset));
+      const failed = await getCCToolProcess();
+      if (failed && instanceId(failed) === token && ['stopped', 'errored'].includes(failed.pm2_env.status)) {
+        await removeManagedProcess(failed, config);
+      }
+      throw new Error(stale
+        ? 'PM2 运行时路径已过期，请检查 PM2（未自动重启其他应用）'
+        : '后台进程未就绪，请检查 ctx logs ui 和 ctx port');
+    }
+    await persistState(false);
     console.log(chalk.green('\n[OK] Coding-Tool 服务已启动（后台运行）\n'));
     console.log(chalk.gray(`Web UI: ${enableHttps ? 'https' : 'http'}://localhost:${port}`));
-    if (recoveredFromStalePm2) {
-      console.log(chalk.green('[OK] 已自动修复旧 PM2 运行时路径残留'));
-    }
-    printPortToolIssue(readyState.degradedPortCheckIssue);
+    printPortToolIssue();
     if (enableHost) {
       console.log(chalk.yellow(`[WARN]  LAN 访问已启用 (${enableHttps ? 'https' : 'http'}://<your-ip>:${port})`));
     }
@@ -635,11 +437,8 @@ async function handleStart() {
     console.log(chalk.gray('  ') + chalk.cyan('ctx logs') + chalk.gray('      - 查看实时日志'));
     console.log(chalk.gray('  ') + chalk.cyan('ctx stop') + chalk.gray('      - 停止服务\n'));
 
-    await finalizePM2Session({ persist: true });
-  } catch (error) {
-    console.error(chalk.red('启动失败:'), error.message);
+  } finally {
     disconnectPM2();
-    process.exit(1);
   }
 }
 
@@ -647,22 +446,23 @@ async function handleStart() {
  * 停止服务
  */
 async function handleStop() {
+  await connectPM2();
   try {
-    await connectPM2();
     const config = loadConfig();
-
     const existing = await getCCToolProcess();
-    const stopResult = await stopAllManagedInstances(existing, config);
-    printStopResult(stopResult);
-
-    await finalizePM2Session({
-      persist: stopResult.hadPM2Process,
-      force: true
-    });
-  } catch (error) {
-    console.error(chalk.red('停止失败:'), error.message);
+    const ports = new Set(getManagedPorts(config));
+    if (existing) {
+      ports.add(processPort(existing, config));
+      await removeManagedProcess(existing, config);
+    }
+    const released = await Promise.all([...ports].map(port => waitForPortRelease(port, existing ? 3000 : 100)));
+    const busy = [...ports].filter((_, i) => !released[i]);
+    if (busy.length) {
+      throw new Error(`端口 ${busy.join(', ')} 仍被占用，未结束未知进程。请检查 ctx port`);
+    }
+    console.log(existing ? chalk.green('[OK] Coding-Tool 服务已停止') : chalk.yellow('后台服务未在运行'));
+  } finally {
     disconnectPM2();
-    process.exit(1);
   }
 }
 
@@ -670,22 +470,16 @@ async function handleStop() {
  * 重启服务
  */
 async function handleRestart() {
-  try {
-    await handleStop();
-    await handleStart();
-  } catch (error) {
-    console.error(chalk.red('重启失败:'), error.message);
-    disconnectPM2();
-    process.exit(1);
-  }
+  await handleStop();
+  await handleStart();
 }
 
 /**
  * 查看服务状态
  */
 async function handleStatus() {
+  await connectPM2();
   try {
-    await connectPM2();
 
     const existing = await getCCToolProcess();
     const config = loadConfig();
@@ -697,8 +491,10 @@ async function handleStatus() {
     // UI 服务状态
     console.log(chalk.bold('[UI] Web UI 服务:'));
     if (existing && existing.pm2_env.status === 'online') {
+      if (!verifiedOnline(existing, processPort(existing, config))) throw identityError();
       console.log(chalk.green('  [OK] 状态: 运行中'));
-      console.log(chalk.gray(`  [NET] 地址: http://localhost:${config.ports?.webUI || 19999}`));
+      const protocol = existing.pm2_env.args.includes('--https') ? 'https' : 'http';
+      console.log(chalk.gray(`  [NET] 地址: ${protocol}://localhost:${processPort(existing, config)}`));
       console.log(chalk.gray(`  [KEY] 进程 ID: ${existing.pid}`));
       console.log(chalk.gray(`  [TIMER]  运行时长: ${formatUptime(existing.pm2_env.pm_uptime)}`));
       console.log(chalk.gray(`  [SAVE] 内存使用: ${formatMemory(existing.monit?.memory)}`));
@@ -707,10 +503,22 @@ async function handleStatus() {
       console.log(chalk.gray('  [ERROR] 状态: 未运行'));
     }
 
-    // 代理服务状态由 Registry 中声明的 proxy driver 提供
-    const proxyStatuses = await getProxyStatusEntries({ config });
+    // CLI 与后台服务不共享内存，不能用本进程的 driver.status() 推断后台代理状态。
+    const registry = getPlatformRegistry();
+    const { createProxyControl } = require('./proxy-control');
+    const control = createProxyControl({
+      registry,
+      loadConfig: () => ({
+        ports: { webUI: processPort(existing, config) },
+        useHttps: existing.pm2_env.args.includes('--https')
+      })
+    });
+    const proxyStatuses = existing?.pm2_env.status === 'online'
+      ? await getProxyStatusEntries({ registry, config, control })
+      : [];
 
     console.log(chalk.bold('\n[PROXY] 代理服务:'));
+    if (!proxyStatuses.length) console.log(chalk.gray('  后台代理状态不可用'));
     for (const entry of proxyStatuses) {
       const label = `${entry.platform.label || entry.platform.key}:`.padEnd(10);
       const state = entry.state || {};
@@ -735,11 +543,11 @@ async function handleStatus() {
     console.log(chalk.gray('  • 使用 ') + chalk.cyan('ctx logs [type]') + chalk.gray(' 查看日志'));
     console.log(chalk.gray('  • 使用 ') + chalk.cyan('ctx stats [type]') + chalk.gray(' 查看统计信息\n'));
 
+    if (proxyStatuses.some(entry => entry.state.status === 'failed')) {
+      throw new Error('部分代理状态查询失败');
+    }
+  } finally {
     disconnectPM2();
-  } catch (error) {
-    console.error(chalk.red('查询状态失败:'), error.message);
-    disconnectPM2();
-    process.exit(1);
   }
 }
 
@@ -774,6 +582,7 @@ function formatMemory(bytes) {
 }
 
 module.exports = {
+  recordDaemonState,
   handleStart,
   handleStop,
   handleRestart,

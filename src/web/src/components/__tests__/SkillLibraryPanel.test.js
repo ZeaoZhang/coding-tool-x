@@ -6,6 +6,10 @@ const api = vi.hoisted(() => ({
   setSkillDistribution: vi.fn(),
   previewSkillMigration: vi.fn(),
   applySkillMigration: vi.fn(),
+  getSkillMigrations: vi.fn(),
+  restoreSkillMigration: vi.fn(),
+  previewSkillUpdate: vi.fn(),
+  getSharedSkillDetail: vi.fn(),
   refreshSkills: vi.fn(),
   getSkillRefreshTask: vi.fn(),
   getOmpSkillSettings: vi.fn(),
@@ -32,7 +36,8 @@ vi.mock('../../api/skills', () => api)
 vi.mock('../../api/config-registry', () => ({ importFromClaude: vi.fn() }))
 vi.mock('../../composables/useEnabledCliPlatforms', () => ({
   useEnabledCliPlatforms: () => ({ byCapability: () => [
-    { key: 'claude', label: 'Claude' }, { key: 'codex', label: 'Codex' }
+    { key: 'claude', label: 'Claude' }, { key: 'codex', label: 'Codex' },
+    ...['gemini', 'omp', 'dsh'].map(key => ({ key, label: key }))
   ] })
 }))
 vi.mock('../../utils/message', () => ({
@@ -107,9 +112,10 @@ describe('SkillLibraryPanel unified distribution', () => {
     expect(api.getSkillLibrary).toHaveBeenCalledTimes(1)
     expect(api.refreshSkills).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Demo')
-    const footer = wrapper.get('.library-targets')
-    expect(footer.text()).toBe('ClaudeCodex')
-    expect(footer.findAll('.n-switch').map(item => item.attributes('data-value'))).toEqual(['true', 'false'])
+    const targets = wrapper.get('[role="group"][aria-label="Demo 的 CLI 分发开关"]')
+    expect(targets.text()).toContain('Codex')
+    expect(targets.text()).not.toContain('未分发')
+    expect(targets.findAll('.n-switch').map(item => item.attributes('data-value'))).toEqual(['true', 'false'])
   })
 
   test('renders native targets as immutable and non-native targets as toggles', async () => {
@@ -164,6 +170,173 @@ describe('SkillLibraryPanel unified distribution', () => {
     expect(messages.error).toHaveBeenCalledWith(expect.stringContaining('network down'))
   })
 
+  test('shows all five visible destinations and hides a configured destination with display turned off', async () => {
+    const snapshot = library()
+    for (const key of ['gemini', 'omp', 'dsh', 'custom']) {
+      snapshot.platforms.push({ key, label: key })
+      snapshot.skills[0].targets[key] = { enabled: false, status: key === 'custom' ? 'unsupported' : 'disabled' }
+    }
+    snapshot.skills.push({ ...snapshot.skills[0], name: 'Central', shared: true, controlKey: 'shared-skill:demo' })
+    snapshot.skills[0].targetPaths = { claude: ['/private/skills/demo'] }
+    api.getSkillLibrary.mockResolvedValue(snapshot)
+    const wrapper = await createWrapper()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('/private/skills/demo')
+    await wrapper.get('select[aria-label="技能来源"]').setValue('shared')
+    expect(wrapper.findAll('.skill-detail-trigger').map(item => item.text())).toEqual(['Central'])
+    await wrapper.get('select[aria-label="技能来源"]').setValue('claude')
+    expect(wrapper.findAll('.skill-detail-trigger').map(item => item.text())).toEqual(['Demo'])
+    expect(wrapper.findAll('.n-switch')).toHaveLength(5)
+    await wrapper.findAll('.n-switch')[4].trigger('click')
+    expect(api.setSkillDistribution).toHaveBeenCalledWith(snapshot.skills[0].controlKey, 'dsh', true)
+  })
+
+  test('search and distribution filters compose and can be cleared from no results', async () => {
+    const wrapper = await createWrapper()
+    await flushPromises()
+
+    const search = wrapper.get('input[aria-label="搜索技能"]')
+    const status = wrapper.get('select[aria-label="分发状态"]')
+    await search.setValue('  demo  ')
+    expect(wrapper.get('.skill-detail-trigger').text()).toBe('Demo')
+    await status.setValue('distributed')
+    expect(wrapper.find('.skill-detail-trigger').exists()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === '清除筛选').trigger('click')
+    expect(search.element.value).toBe('')
+    expect(status.element.value).toBe('all')
+    expect(wrapper.get('.skill-detail-trigger').text()).toBe('Demo')
+  })
+
+  test('no-change scans stop, conflict-free scans still require confirmation and can skip groups', async () => {
+    api.previewSkillMigration.mockResolvedValueOnce({ fingerprint: 'nothing', conflicts: [], groups: [] })
+      .mockResolvedValueOnce({
+        fingerprint: 'new', conflicts: [],
+        groups: ['one', 'two'].map(id => ({ id, name: id, status: 'added', backupPaths: ['/cli/.ctx-skills-backup-*'] }))
+      })
+    api.applySkillMigration.mockResolvedValue({ success: true, backupPaths: ['/cli/.ctx-skills-backup-1'] })
+    const wrapper = await createWrapper()
+    const button = text => wrapper.findAll('button').find(item => item.text() === text)
+    await flushPromises()
+    await button('扫描新安装的技能').trigger('click')
+    await flushPromises()
+    expect(button('确认迁移')).toBeUndefined()
+    await button('扫描新安装的技能').trigger('click')
+    await flushPromises()
+    expect(api.applySkillMigration).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('/cli/.ctx-skills-backup-*')
+    await wrapper.findAll('input[type="checkbox"]')[1].setValue(false)
+    await button('确认迁移').trigger('click')
+    await flushPromises()
+    expect(api.applySkillMigration).toHaveBeenCalledWith('new', {}, ['one'])
+    expect(wrapper.text()).toContain('/cli/.ctx-skills-backup-1')
+  })
+
+  test('only updates a stale destination after showing and confirming its specific diff', async () => {
+    const snapshot = library()
+    snapshot.skills[0].targets.codex = { enabled: true, status: 'stale' }
+    api.getSkillLibrary.mockResolvedValue(snapshot)
+    api.previewSkillUpdate.mockResolvedValue({ fingerprint: 'checked', path: '/codex/demo', before: 'original', after: 'revised' })
+    const wrapper = await createWrapper()
+    const button = text => wrapper.findAll('button').find(item => item.text() === text)
+    await flushPromises()
+    await button('仓库与更新').trigger('click')
+    expect(wrapper.get('[role="group"][aria-label="Demo 的 CLI 分发开关"]').text()).toContain('更新')
+    await button('更新').trigger('click')
+    await flushPromises()
+    expect(api.setSkillDistribution).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('/codex/demo')
+    expect(wrapper.text()).toContain('revised')
+    await button('确认更新').trigger('click')
+    expect(api.setSkillDistribution).toHaveBeenCalledWith(snapshot.skills[0].controlKey, 'codex', true, 'checked')
+  })
+
+  test('history is on demand; a conflict preserves the record and explains why restore stopped', async () => {
+    api.getSkillMigrations.mockResolvedValue({ records: [
+      { id: 'migration', status: 'applied', backupPaths: ['/backups/demo'], groups: [{ name: 'Demo', paths: ['/cli/demo'] }] }
+    ] })
+    api.restoreSkillMigration.mockRejectedValue(new Error('链接已变化'))
+    const wrapper = await createWrapper()
+    const button = text => wrapper.findAll('button').find(item => item.text() === text)
+    await flushPromises()
+    expect(api.getSkillMigrations).not.toHaveBeenCalled()
+    await button('迁移记录').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('/backups/demo')
+    await button('恢复原件').trigger('click')
+    expect(api.restoreSkillMigration).not.toHaveBeenCalled()
+    await button('确认恢复').trigger('click')
+    await flushPromises()
+    expect(api.restoreSkillMigration).toHaveBeenCalledWith('migration')
+    expect(wrapper.text()).toContain('链接已变化')
+  })
+
+  test('the repository page refreshes only on demand and retries one failed source', async () => {
+    api.refreshSkills.mockResolvedValueOnce({ task: {
+      status: 'partial', failedRepos: [{ repoId: 'bad-repo', error: 'permission denied' }]
+    } })
+    const wrapper = await createWrapper()
+    const button = text => wrapper.findAll('button').find(item => item.text() === text)
+    await flushPromises()
+    await button('仓库与更新').trigger('click')
+    expect(api.refreshSkills).not.toHaveBeenCalled()
+    const refreshMenu = wrapper.findAllComponents({ name: 'Dropdown' }).find(
+      menu => menu.findAll('button').some(item => item.text() === '刷新远端')
+    )
+    refreshMenu.vm.$emit('select', 'codex')
+    await flushPromises()
+    expect(wrapper.text()).toContain('bad-repo')
+    expect(wrapper.text()).toContain('permission denied')
+    await button('仅重试此源').trigger('click')
+    expect(api.refreshSkills).toHaveBeenNthCalledWith(1, 'codex', {})
+    expect(api.refreshSkills).toHaveBeenLastCalledWith('codex', { repoId: 'bad-repo' })
+  })
+
+  test('no changes leave no active migration controls and report protected paths', async () => {
+    api.previewSkillMigration.mockResolvedValueOnce({
+      fingerprint: 'skipped', conflicts: [], groups: [],
+      skipped: [{ path: '/external/link', reason: '外部链接' }]
+    })
+    const wrapper = await createWrapper()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '扫描新安装的技能').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('/external/link')
+    expect(wrapper.text()).not.toContain('确认迁移')
+    expect(api.applySkillMigration).not.toHaveBeenCalled()
+  })
+
+  test('a changed migration plan discards previous choices and requires another confirmation', async () => {
+    api.previewSkillMigration.mockResolvedValueOnce({
+      fingerprint: 'first', groups: [{ id: 'one', name: 'One', status: 'added' }]
+    }).mockResolvedValueOnce({
+      fingerprint: 'next', groups: [{ id: 'two', name: 'Two', status: 'conflict', candidates: [
+        { id: 'codex', label: 'Codex', path: '/codex/two', content: 'second version' }
+      ] }]
+    })
+    api.applySkillMigration.mockRejectedValueOnce({ response: { data: { status: 'plan_changed', message: '目录已变化' } } })
+    const wrapper = await createWrapper()
+    const button = text => wrapper.findAll('button').find(item => item.text() === text)
+    await flushPromises()
+    await button('扫描新安装的技能').trigger('click')
+    await flushPromises()
+    await button('确认迁移').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('目录已变化')
+    expect(wrapper.text()).toContain('second version')
+    expect(button('确认迁移').attributes('disabled')).toBeDefined()
+    expect(api.applySkillMigration).toHaveBeenCalledTimes(1)
+  })
+
+  test('a project-independent error status cannot be announced as a successful distribution', async () => {
+    api.setSkillDistribution.mockResolvedValue({ success: true, status: 'error', message: 'read failed' })
+    const wrapper = await createWrapper()
+    await flushPromises()
+    await wrapper.findAll('.n-switch')[1].trigger('click')
+    await flushPromises()
+    expect(messages.success).not.toHaveBeenCalled()
+    expect(messages.error).toHaveBeenCalled()
+  })
+
   test('requires confirmation and a selected version before migrating same-name Skills', async () => {
     api.getSkillLibrary.mockResolvedValueOnce(library({ management: { enabled: false } }))
     api.previewSkillMigration.mockResolvedValue({
@@ -177,14 +350,15 @@ describe('SkillLibraryPanel unified distribution', () => {
     await flushPromises()
     expect(api.previewSkillMigration).not.toHaveBeenCalled()
     const button = text => wrapper.findAll('button').find(item => item.text() === text)
-    await button('检查并统一管理').trigger('click')
+    expect(button('确认迁移')).toBeUndefined()
+    await button('扫描新安装的技能').trigger('click')
     await flushPromises()
     expect(button('确认迁移').attributes('disabled')).toBeDefined()
     expect(api.applySkillMigration).not.toHaveBeenCalled()
     await wrapper.findAll('input[type="radio"]')[1].setValue(true)
     await button('确认迁移').trigger('click')
     await flushPromises()
-    expect(api.applySkillMigration).toHaveBeenCalledWith('plan-1', { demo: 'c2' })
+    expect(api.applySkillMigration).toHaveBeenCalledWith('plan-1', { demo: 'c2' }, ['demo'])
     expect(wrapper.text()).toContain('扫描新安装的技能')
   })
 })

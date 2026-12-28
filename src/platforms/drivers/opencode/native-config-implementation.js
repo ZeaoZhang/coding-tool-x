@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { recorded, proxyOperations, stageNative, watchResource } = require('../../../server/services/restore-service');
 const path = require('path');
 const { NATIVE_PATHS } = require('../../../config/paths');
 const { resolveModelMetadata } = require('../../../config/model-metadata');
@@ -34,11 +35,6 @@ const LEGACY_PROVIDER_ID = 'openai';
 const PROXY_API_KEY = 'PROXY_KEY';
 const MANAGED_PROVIDER_MARKER = '__ctx_managed__';
 
-function ensureConfigDir() {
-  if (!fs.existsSync(CONFIG_DIR)) {
-    fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  }
-}
 
 function getBackupPath(filePath) {
   return `${filePath}${BACKUP_SUFFIX}`;
@@ -121,9 +117,9 @@ function readConfig(filePath) {
 }
 
 function writeConfig(filePath, config) {
-  ensureConfigDir();
+  if (!Object.values(CONFIG_PATHS).includes(filePath)) throw new Error('不支持的 OpenCode 配置路径');
   const content = JSON.stringify(config, null, 2);
-  fs.writeFileSync(filePath, content, 'utf8');
+  stageNative('opencode', filePath, content);
 }
 
 function normalizeOpenCodeModel(modelId, providerId) {
@@ -336,60 +332,23 @@ function clearManagedModelRef(config, removedProviderKeys = []) {
 }
 
 function backupConfig(filePath) {
-  ensureConfigDir();
   const backupPath = getBackupPath(filePath);
-
-  if (fs.existsSync(backupPath)) {
-    // 防止历史残留备份误伤：若当前配置已回到“非代理托管态”，刷新备份为当前真实配置。
-    // 这样 stop/restore 不会把用户配置恢复成陈旧快照（或空文件哨兵）。
-    try {
-      const backupContent = fs.readFileSync(backupPath, 'utf8');
-      if (backupContent === EMPTY_SENTINEL && fs.existsSync(filePath)) {
-        const content = fs.readFileSync(filePath, 'utf8');
-        fs.writeFileSync(backupPath, content, 'utf8');
-        return { success: true, alreadyExists: true };
-      }
-
-      const current = readConfig(filePath);
-      if (!isManagedProxyConfig(current)) {
-        if (fs.existsSync(filePath)) {
-          const content = fs.readFileSync(filePath, 'utf8');
-          fs.writeFileSync(backupPath, content, 'utf8');
-        } else {
-          fs.writeFileSync(backupPath, EMPTY_SENTINEL, 'utf8');
-        }
-      }
-    } catch (error) {
-      // ignore backup refresh errors, fallback to existing backup
-    }
-    return { success: true, alreadyExists: true };
+  const current = watchResource('opencode', filePath);
+  const backup = watchResource('opencode', backupPath);
+  // Refresh stale snapshots only when starting a new managed session.
+  if (!backup.state || (current.state && backup.bytes.toString() === EMPTY_SENTINEL)
+    || !isManagedProxyConfig(readConfig(filePath))) {
+    stageNative('opencode', backupPath, current.bytes ?? EMPTY_SENTINEL, 0o600);
   }
-
-  if (fs.existsSync(filePath)) {
-    const content = fs.readFileSync(filePath, 'utf8');
-    fs.writeFileSync(backupPath, content, 'utf8');
-  } else {
-    fs.writeFileSync(backupPath, EMPTY_SENTINEL, 'utf8');
-  }
-
-  return { success: true, alreadyExists: false };
 }
 
 function restoreConfig(filePath) {
   const backupPath = getBackupPath(filePath);
   if (!fs.existsSync(backupPath)) return false;
 
-  const content = fs.readFileSync(backupPath, 'utf8');
-  if (content === EMPTY_SENTINEL) {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
-  } else {
-    ensureConfigDir();
-    fs.writeFileSync(filePath, content, 'utf8');
-  }
-
-  fs.unlinkSync(backupPath);
+  const { bytes } = watchResource('opencode', backupPath);
+  stageNative('opencode', filePath, bytes.toString() === EMPTY_SENTINEL ? null : bytes);
+  stageNative('opencode', backupPath, null);
   return true;
 }
 
@@ -567,6 +526,7 @@ function clearManagedChannelConfig() {
     return { success: true, path: filePath };
   }
 
+  watchResource('opencode', filePath);
   const current = readConfig(filePath);
   const next = (current && typeof current === 'object') ? current : {};
   const removedProviderKeys = clearManagedProviders(next);
@@ -636,10 +596,10 @@ module.exports = {
   readConfig,
   writeConfig,
   selectConfigPath,
-  setProxyConfig,
-  setChannelConfig,
-  clearManagedChannelConfig,
-  restoreSettings,
+  ...proxyOperations(setProxyConfig),
+  setChannelConfig: recorded('channel', setChannelConfig),
+  clearManagedChannelConfig: recorded('channel', clearManagedChannelConfig),
+  restoreSettings: recorded('legacy-restore', restoreSettings),
   deleteBackup,
   isProxyConfig,
   getCurrentProxyPort,

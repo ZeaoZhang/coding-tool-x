@@ -192,8 +192,16 @@ function createPlatformRouteFactory({ registry, runtime, config } = {}) {
           if (aliases && !definition?.api?.rootAlias) continue;
           const firstSegment = route.path.split('/').filter(Boolean)[0];
           if (aliases && !definition.api.rootAliasPaths?.includes(firstSegment)) continue;
-          const path = joinPath(basePath, route.path);
+          // A descriptor belongs to one platform. Mounting every descriptor on
+          // the same parameterized path lets another platform shadow it.
+          const prefix = basePath.replace(':platform', definition?.key || ':platform');
+          const path = joinPath(prefix, route.path);
           router[route.method.toLowerCase()](path, createHandler(definition, route));
+          // Keep legacy GET clients, but let the UI send sensitive terms in the body.
+          if (route.method === 'GET' && route.capability === 'sessions'
+              && ['search', 'searchAcrossProjects'].includes(route.operation)) {
+            router.post(path, createHandler(definition, route));
+          }
         }
       }
       return router;

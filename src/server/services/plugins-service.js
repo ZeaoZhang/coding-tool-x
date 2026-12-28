@@ -104,6 +104,11 @@ const PLATFORM_CAPABILITIES = {
     import: false,
     syncRepos: false
   },
+  dsh: {
+    platform: 'dsh',
+    supportsPlugins: true,
+    toggle: true
+  },
   omp: {
     platform: 'omp',
     supportsPlugins: true,
@@ -461,6 +466,10 @@ class PluginsService {
     this.ompNativeAdapter = this.platform === 'omp'
       ? new OmpNativePluginAdapter()
       : null;
+    if (this.platform === 'dsh') {
+      const { DshNativePluginAdapter } = require('../../platforms/drivers/dsh/native-plugin-adapter');
+      this.dshNativeAdapter = new DshNativePluginAdapter();
+    }
   }
 
   _pluginListKey(options = {}) {
@@ -1238,6 +1247,7 @@ class PluginsService {
   }
 
   listPlugins(options = {}) {
+    if (this.dshNativeAdapter) return this.dshNativeAdapter.listPlugins(options);
     const key = this._pluginListKey(options);
     const now = Date.now();
     const cached = this._pluginListCache.get(key);
@@ -2088,6 +2098,7 @@ class PluginsService {
    * @returns {Object} Updated plugin info
    */
   togglePlugin(name, enabled, options = {}) {
+    if (this.dshNativeAdapter) return this.dshNativeAdapter.togglePlugin(name, enabled, options);
     if (this._isCodex()) {
       const plugins = this.listPlugins().plugins;
       const target = plugins.find(plugin => plugin.name === name || `${plugin.name}@${plugin.marketplace}` === name);

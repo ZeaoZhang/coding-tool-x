@@ -369,9 +369,6 @@ class SkillService {
   }
 
   ensureDirs() {
-    if (!fs.existsSync(this.installDir)) {
-      fs.mkdirSync(this.installDir, { recursive: true });
-    }
     if (!fs.existsSync(this.configDir)) {
       fs.mkdirSync(this.configDir, { recursive: true });
     }
@@ -742,7 +739,10 @@ class SkillService {
           && isMigratedLegacyLocalEntry(item, candidate, this.platform)
         )) || null;
       }
-      if (!entry) {
+      if (candidate.scope === 'project') {
+        // Discovery must not register, repair or disable controls in the user's checkout.
+        entry = entry || candidate;
+      } else if (!entry) {
         entry = this.controlService.registerSkill(candidate);
       } else if (
         candidate.artifact?.root
@@ -947,6 +947,23 @@ class SkillService {
       });
   }
 
+  getProjectSkillCandidate(controlKey, cwd) {
+    const options = this.resolveScopeOptions({ scope: 'project', cwd });
+    const skill = this._discoverSkills(options).find(item => {
+      if (item.sourceScope !== 'project') return false;
+      const sourceKey = this._sourceKeyForSkill(item, options);
+      return this._controlKeyForSkill(item, 'project', options.cwd, sourceKey) === controlKey;
+    });
+    return skill ? this._buildSkillControlEntry(skill, options) : null;
+  }
+
+  _discoverSkills(options) {
+    return this.prepareSkills([
+      ...this._artifactSkills(options),
+      ...this._legacyCachedSkills(options)
+    ], options);
+  }
+
   async scanSkills(options = {}) {
     this._ensureLegacyControlMigration();
     const scope = options.scope || 'user';
@@ -963,11 +980,7 @@ class SkillService {
       cwd: options.cwd || (scope === 'project' ? scopeOptions.cwd : '')
     });
     const generation = this._cacheGeneration;
-    const rawSkills = [
-      ...this._artifactSkills(normalizedOptions),
-      ...this._legacyCachedSkills(normalizedOptions)
-    ];
-    const prepared = this.prepareSkills(rawSkills, normalizedOptions);
+    const prepared = this._discoverSkills(normalizedOptions);
     const controlled = this._applyControlState(prepared, normalizedOptions);
     const knownControlKeys = new Set(controlled.map(skill => skill.controlKey).filter(Boolean));
     const missingControls = this._controlOnlySkills(normalizedOptions, knownControlKeys);

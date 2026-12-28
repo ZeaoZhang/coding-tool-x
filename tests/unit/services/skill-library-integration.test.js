@@ -135,6 +135,46 @@ describe('SkillLibraryService with SkillProjectionService', () => {
     }).artifact.root).toBe(v2);
   });
 
+  test('a pinned target update reviews both versions and refuses a stale confirmation', () => {
+    const first = writeSkill(path.join(artifactRoot, 'first'), 'old');
+    const second = writeSkill(path.join(artifactRoot, 'second'), 'new');
+    const source = makeSource('claude', 'demo', first);
+    controlService.registerSkill(source);
+    const request = { controlKey: source.controlKey, platform: 'omp', enabled: true };
+    service.setDistribution(request);
+    controlService.registerSkill(makeSource('claude', 'demo', second));
+    const preview = service.previewUpdate(request);
+    expect(service.setDistribution(request, { requirePreview: true })).toMatchObject({ success: false, status: 'stale' });
+    expect(fs.realpathSync(preview.path)).toBe(fs.realpathSync(first));
+    expect(preview).toMatchObject({ before: 'old', after: 'new', path: path.join(nativeRoots.omp, 'demo') });
+    fs.writeFileSync(path.join(second, 'SKILL.md'), 'changed');
+    expect(service.setDistribution({ ...request, fingerprint: preview.fingerprint })).toMatchObject({
+      success: false, status: 'plan_changed'
+    });
+    expect(fs.realpathSync(preview.path)).toBe(fs.realpathSync(first));
+  });
+
+  test('a project update is limited to its managed path and refuses a preview for a different project', () => {
+    const projectPath = fs.realpathSync(tempDir);
+    const key = 'project-demo';
+    const old = writeSkill(path.join(artifactRoot, 'old'), 'old');
+    const next = writeSkill(path.join(artifactRoot, 'new'), 'new');
+    const request = { scope: 'project', projectPath, platform: 'claude', controlKey: key };
+    const entry = controlService.registerSkill(makeSource('claude', 'demo', old, request));
+    const linked = controlService.setSkillEnabled({ ...request, enabled: true });
+    expect(linked.enabled).toBe(true);
+    controlService.registerSkill({
+      ...linked, artifact: { ...entry.artifact, root: next },
+      projection: { ...linked.projection, pinnedArtifact: entry.artifact }
+    });
+    const preview = service.previewUpdate(request);
+    expect(preview).toMatchObject({ before: 'old', after: 'new' });
+    expect(service.previewUpdate({ ...request, projectPath: fs.realpathSync(next) }).success).toBe(false);
+    expect(fs.realpathSync(preview.path)).toBe(fs.realpathSync(old));
+    expect(service.setDistribution({ ...request, enabled: true, fingerprint: preview.fingerprint }).success).toBe(true);
+    expect(fs.realpathSync(preview.path)).toBe(fs.realpathSync(next));
+  });
+
   test('retrying enable keeps the link manageable through a subsequent disable', () => {
     const root = writeSkill(path.join(artifactRoot, 'retry'), '# Retry');
     const source = controlService.registerSkill(makeSource('claude', 'retry', root));

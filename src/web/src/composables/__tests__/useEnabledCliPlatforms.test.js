@@ -35,6 +35,7 @@ describe('useEnabledCliPlatforms', () => {
     const seam = useEnabledCliPlatforms({
       platformStore: createStore([
         { key: 'generic', capabilities: { channels: true }, resourceTypes: { skills: true } },
+        { key: 'disabled', enabled: false, capabilities: { channels: true }, resourceTypes: { skills: true } },
         { key: 'hidden', capabilities: { channels: true }, resourceTypes: { skills: true } }
       ]),
       configRef: ref({ enabledCliPlatforms: ['generic'] })

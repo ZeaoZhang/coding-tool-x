@@ -24,7 +24,7 @@ beforeEach(() => {
   require.cache[PATHS_PATH] = {
     id: PATHS_PATH, filename: PATHS_PATH, loaded: true,
     exports: {
-      PATHS: {},
+      PATHS: { storage: path.join(testDir, 'storage') },
       NATIVE_PATHS: { claude: { settings: testSettingsFile, settingsBackup: testBackupFile } }
     }
   };

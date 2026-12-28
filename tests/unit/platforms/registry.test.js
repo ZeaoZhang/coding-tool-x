@@ -154,11 +154,11 @@ test('built-in manifests expose MCP and valid prompt capabilities', () => {
   }
 
   expect(registry.getCapability('omp', 'mcp')).toBe('legacy:omp');
-  expect(registry.getCapability('omp', 'prompts')).toBeNull();
+  expect(registry.getCapability('omp', 'prompts')).toBe('legacy:omp');
   expect(registry.getPublicDefinition('omp').capabilities).toEqual(expect.objectContaining({
-    mcp: true
+    mcp: true,
+    prompts: true
   }));
-  expect(registry.getPublicDefinition('omp').capabilities.prompts).toBeUndefined();
 });
 
 test('explicit registry inputs do not load PATHS configuration', () => {

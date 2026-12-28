@@ -35,10 +35,13 @@ function resolvePromptPlatform(platform) {
 }
 
 function sendCapabilityError(res, error, fallbackStatus = 400) {
-  const status = error?.status === 404 && error?.code ? 404 : fallbackStatus;
+  const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 500
+    ? error.status
+    : fallbackStatus;
   return res.status(status).json({
     success: false,
     error: error.message,
+    message: error.message,
     code: error.code || undefined,
     platform: error.platform || undefined,
     capability: error.capability || undefined

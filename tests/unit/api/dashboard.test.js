@@ -181,7 +181,7 @@ function injectStubs() {
     }
   });
   stub(LOADER_PATH,            { loadConfig });
-  stub(UI_CONFIG_PATH,         { loadUIConfig });
+  stub(UI_CONFIG_PATH,         { loadUIConfig, displayPreferences: require(UI_CONFIG_PATH).displayPreferences });
   stub(FAVORITES_PATH,         { loadFavorites });
   stub(CHANNELS_PATH,          { getAllChannels });
   stub(PROXY_SERVER_PATH,      { getProxyStatus });
@@ -281,12 +281,18 @@ describe('GET /api/dashboard/init', () => {
     expect(data.meta.parts).toHaveProperty('channels');
   });
 
-  it('uiConfig and favorites are passed through from stubs', async () => {
-    loadUIConfig.mockReturnValue({ theme: 'dark', fontSize: 14 });
+  it('returns display preferences and favorites without local notification settings', async () => {
+    loadUIConfig.mockReturnValue({
+      theme: 'dark', startPage: 'monitor',
+      remoteNotifications: { providers: [{ webhook: 'secret-url' }] },
+      claudeNotificationDisabledByUser: true,
+      futurePrivateField: 'secret-url'
+    });
     loadFavorites.mockReturnValue({ claude: ['ch-1'], codex: [], gemini: [], opencode: [] });
 
     const res = await callInit();
-    expect(res._body.data.uiConfig).toEqual({ theme: 'dark', fontSize: 14 });
+    expect(res._body.data.uiConfig).toEqual({ theme: 'dark', startPage: 'monitor' });
+    expect(JSON.stringify(res._body)).not.toContain('secret-url');
     expect(res._body.data.favorites).toEqual({ claude: ['ch-1'], codex: [], gemini: [], opencode: [] });
   });
 

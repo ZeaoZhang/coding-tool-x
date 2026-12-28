@@ -146,6 +146,23 @@ describe('isSameOriginRequest', () => {
 });
 
 describe('createRemoteMutationGuard', () => {
+  it.each([
+    ['/sessions/search/global', true],
+    ['/codex/sessions/p/search', true],
+    ['/omp/sessions/p/id/launch', true],
+    ['/codex/sessions/p/id/fork', false],
+    ['/unknown/sessions/p/id/launch', false],
+    ['/sessions/p/other/search', false]
+  ])('permits only same-origin session reads over POST: %s', (path, allowed) => {
+    const guard = createRemoteMutationGuard({ enabled: true });
+    const next = vi.fn();
+    const req = mockReq({ method: 'POST', socket: { remoteAddress: '203.0.113.5' } });
+    guard({ ...req, path, headers: { host: 'ctx.local', origin: 'http://ctx.local' } }, mockRes(), next);
+    expect(next).toHaveBeenCalledTimes(Number(allowed));
+    guard({ ...req, path, headers: { host: 'ctx.local', origin: 'https://other.test' } }, mockRes(), next);
+    expect(next).toHaveBeenCalledTimes(Number(allowed));
+  });
+
   it('calls next() when guard is disabled', () => {
     const guard = createRemoteMutationGuard({ enabled: false });
     const next = vi.fn();

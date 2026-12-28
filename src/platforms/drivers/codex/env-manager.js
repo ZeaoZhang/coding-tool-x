@@ -220,14 +220,36 @@ function getPosixProfileCandidates(homeDir, shellEnv = process.env) {
   };
 }
 
-function writeTextFileIfChanged(filePath, content) {
-  const previous = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null;
-  if (previous === content) {
-    return false;
+function linuxEnvFile(homeDir) {
+  return path.join(homeDir, '.config', 'environment.d', 'codex-env.conf');
+}
+
+// Recovery may only resolve fixed names under the current user's home. The
+// profiles in codex-env-state.json are historical metadata, not destinations.
+function getPosixEnvironmentResources(homeDir, configDir, runtime) {
+  const resources = {
+    envScript: defaultEnvFilePath(configDir),
+    envState: defaultStateFilePath(configDir)
+  };
+  if (runtime === 'linux') resources.environmentD = linuxEnvFile(homeDir);
+  for (const file of getPosixProfileCandidates(homeDir).candidates) {
+    resources[path.basename(file)] = file;
   }
-  ensureDir(path.dirname(filePath));
-  fs.writeFileSync(filePath, content, 'utf8');
-  return true;
+  return resources;
+}
+
+function readManagedState(content) {
+  if (content === null) return { values: {} };
+  let state;
+  try { state = JSON.parse(content); } catch { /* reject without logging credentials */ }
+  if (!state?.values || typeof state.values !== 'object' || Array.isArray(state.values)) {
+    throw new Error('Codex 环境变量状态文件无效，未修改配置。');
+  }
+  return state;
+}
+
+function readText(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
 }
 
 function syncPosixEnvironment(nextValues, previousState, options) {
@@ -237,45 +259,65 @@ function syncPosixEnvironment(nextValues, previousState, options) {
     envFilePath,
     stateFilePath,
     shellEnv,
-    execSync
+    execSync,
+    transaction
   } = options;
   const nextKeys = Object.keys(nextValues).sort();
   let changed = false;
   const { preferred, candidates } = getPosixProfileCandidates(homeDir, shellEnv);
-  const sourceSnippet = buildSourceSnippet(envFilePath, homeDir);
-  const sourceCommand = buildExportCommand(envFilePath, homeDir);
-
-  // 清理旧版本遗留的 shell profile 注入（迁移兼容）
-  const previousProfiles = Array.isArray(previousState.profiles) ? previousState.profiles : [];
-  const cleanupTargets = new Set([
-    ...previousProfiles,
-    ...candidates.filter((filePath) => fs.existsSync(filePath))
-  ]);
-  if (!nextKeys.length) {
-    cleanupTargets.add(preferred);
-  }
-  for (const profilePath of cleanupTargets) {
-    if (!fs.existsSync(profilePath)) continue;
-    const currentContent = fs.readFileSync(profilePath, 'utf8');
-    if (!currentContent.includes(PROFILE_MARKER_START)) continue;
-    const nextContent = stripManagedBlock(currentContent);
-    const finalContent = nextContent ? `${nextContent}\n` : '';
-    changed = writeTextFileIfChanged(profilePath, finalContent) || changed;
+  const read = transaction ? transaction.read : readText;
+  function update(file, content, previous, mode) {
+    if (transaction) {
+      transaction.stage(file, content, mode);
+    } else if (previous !== content) {
+      if (content === null) fs.unlinkSync(file);
+      else {
+        ensureDir(path.dirname(file));
+        fs.writeFileSync(file, content, 'utf8');
+      }
+    }
+    if (previous !== content) changed = true;
   }
 
-  if (nextKeys.length > 0) {
-    changed = writeTextFileIfChanged(envFilePath, buildPosixEnvFileContent(nextValues)) || changed;
-    const currentProfileContent = fs.existsSync(preferred) ? fs.readFileSync(preferred, 'utf8') : '';
-    const nextProfileContent = upsertManagedBlock(currentProfileContent, sourceSnippet);
-    changed = writeTextFileIfChanged(preferred, nextProfileContent) || changed;
-  } else if (fs.existsSync(envFilePath)) {
-    fs.unlinkSync(envFilePath);
-    changed = true;
+  const active = nextKeys.length > 0;
+  update(envFilePath, active ? buildPosixEnvFileContent(nextValues) : null, read(envFilePath), 0o600);
+
+  // Compute each final profile once: on Linux the preferred profile may
+  // itself be .profile, where login-shell exports take precedence.
+  const loginProfile = runtime === 'linux' ? path.join(homeDir, '.profile') : null;
+  const snippets = new Map();
+  if (active) snippets.set(preferred, buildSourceSnippet(envFilePath, homeDir));
+  if (runtime === 'linux') {
+    const envdFile = linuxEnvFile(homeDir);
+    const content = active
+      ? ['# Managed by Coding-Tool', ...nextKeys.map(key => `${key}=${nextValues[key]}`), ''].join('\n')
+      : null;
+    update(envdFile, content, read(envdFile), 0o600);
+    if (active) {
+      const exportLines = nextKeys.map(key => `export ${key}=${shellQuote(nextValues[key])}`);
+      snippets.set(loginProfile, [PROFILE_MARKER_START, ...exportLines, PROFILE_MARKER_END].join('\n'));
+    }
   }
+  for (const profile of candidates) {
+    const current = read(profile);
+    const snippet = snippets.get(profile);
+    if (snippet) {
+      // Linux login exports contain the actual values, not just a source path.
+      update(profile, upsertManagedBlock(current || '', snippet), current, profile === loginProfile ? 0o600 : undefined);
+    } else if (current?.includes(PROFILE_MARKER_START)) {
+      const stripped = stripManagedBlock(current);
+      update(profile, stripped ? `${stripped}\n` : '', current);
+    }
+  }
+
+  const state = active ? JSON.stringify({ version: 1, values: nextValues, profiles: [preferred] }, null, 2) : null;
+  update(stateFilePath, state, read(stateFilePath), 0o600);
 
   // macOS：用 launchctl 写入全局环境变量，新开终端/进程即生效
   if (runtime === 'darwin') {
-    applyLaunchctlEnvironment(previousState.values || {}, nextValues, execSync);
+    const apply = () => applyLaunchctlEnvironment(previousState.values || {}, nextValues, execSync);
+    if (transaction) transaction.afterCommit(apply);
+    else apply();
     const prevValues = previousState.values || {};
     const keysChanged =
       Object.keys(nextValues).length !== Object.keys(prevValues).length ||
@@ -283,71 +325,16 @@ function syncPosixEnvironment(nextValues, previousState, options) {
     changed = changed || keysChanged;
   }
 
-  // Linux：写 ~/.config/environment.d/（桌面/systemd）+ ~/.profile（SSH/登录shell）
-  if (runtime === 'linux') {
-    changed = applyLinuxEnvironment(nextValues, homeDir) || changed;
-  }
-
-  if (nextKeys.length > 0) {
-    writeJsonFile(stateFilePath, {
-      version: 1,
-      values: nextValues,
-      profiles: [preferred]
-    });
-  } else if (fs.existsSync(stateFilePath)) {
-    fs.unlinkSync(stateFilePath);
-  }
-
   return {
     changed,
     reloadRequired: changed,
     isFirstTime: Object.keys(previousState.values || {}).length === 0 && nextKeys.length > 0,
-    sourceCommand: nextKeys.length > 0 ? sourceCommand : null,
+    sourceCommand: active ? buildExportCommand(envFilePath, homeDir) : null,
     shellConfigPath: nextKeys.length > 0 ? preferred : null,
     shellConfigPaths: nextKeys.length > 0 ? [preferred] : [],
     envFilePath: nextKeys.length > 0 ? envFilePath : null,
     managedKeys: nextKeys
   };
-}
-
-function applyLinuxEnvironment(nextValues, homeDir) {
-  let changed = false;
-
-  // 1. ~/.config/environment.d/codex-env.conf（systemd 用户环境，桌面终端生效）
-  const envdDir = path.join(homeDir, '.config', 'environment.d');
-  const envdFile = path.join(envdDir, 'codex-env.conf');
-  const nextKeys = Object.keys(nextValues).sort();
-
-  if (nextKeys.length > 0) {
-    const envdContent = [
-      '# Managed by Coding-Tool',
-      ...nextKeys.map(key => `${key}=${nextValues[key]}`),
-      ''
-    ].join('\n');
-    changed = writeTextFileIfChanged(envdFile, envdContent) || changed;
-  } else if (fs.existsSync(envdFile)) {
-    fs.unlinkSync(envdFile);
-    changed = true;
-  }
-
-  // 2. ~/.profile（登录 shell，SSH 和新终端均生效）
-  const profilePath = path.join(homeDir, '.profile');
-  if (nextKeys.length > 0) {
-    const exportLines = nextKeys.map(key => `export ${key}=${shellQuote(nextValues[key])}`).join('\n');
-    const snippet = [PROFILE_MARKER_START, exportLines, PROFILE_MARKER_END].join('\n');
-    const currentContent = fs.existsSync(profilePath) ? fs.readFileSync(profilePath, 'utf8') : '';
-    const nextContent = upsertManagedBlock(currentContent, snippet);
-    changed = writeTextFileIfChanged(profilePath, nextContent) || changed;
-  } else if (fs.existsSync(profilePath)) {
-    const currentContent = fs.readFileSync(profilePath, 'utf8');
-    if (currentContent.includes(PROFILE_MARKER_START)) {
-      const nextContent = stripManagedBlock(currentContent);
-      const finalContent = nextContent ? `${nextContent}\n` : '';
-      changed = writeTextFileIfChanged(profilePath, finalContent) || changed;
-    }
-  }
-
-  return changed;
 }
 
 function applyLaunchctlEnvironment(previousValues, nextValues, execSync) {
@@ -481,7 +468,9 @@ function syncCodexUserEnvironment(envMap = {}, options = {}) {
   const runtime = options.runtime || process.platform;
   const shellEnv = options.shellEnv || process.env;
   const execSync = options.execFileSync || execFileSync;
-  const previousState = readState(stateFilePath);
+  const previousState = options.transaction
+    ? readManagedState(options.transaction.read(stateFilePath))
+    : readState(stateFilePath);
   const nextValues = buildNextEnvValues(previousState.values, envMap, {
     replace: options.replace !== false,
     removeKeys: options.removeKeys || []
@@ -493,7 +482,8 @@ function syncCodexUserEnvironment(envMap = {}, options = {}) {
     envFilePath,
     stateFilePath,
     shellEnv,
-    execSync
+    execSync,
+    transaction: options.transaction
   };
 
   if (runtime === 'win32') {
@@ -504,6 +494,7 @@ function syncCodexUserEnvironment(envMap = {}, options = {}) {
 }
 
 module.exports = {
+  getPosixEnvironmentResources,
   syncCodexUserEnvironment,
   _test: {
     broadcastWindowsSettingChange,

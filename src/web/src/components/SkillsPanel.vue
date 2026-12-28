@@ -31,7 +31,7 @@
           <template #icon><n-icon><SettingsOutline /></n-icon></template>
           设置
         </n-button>
-        <n-button text :focusable="false" @click="handleRefresh" :loading="refreshing || loading" class="action-btn">
+        <n-button text @click="handleRefresh()" :loading="refreshing || loading" class="action-btn">
           <template #icon><n-icon><RefreshOutline /></n-icon></template>
           刷新远端
         </n-button>
@@ -57,7 +57,7 @@
           <template #icon><n-icon><SettingsOutline /></n-icon></template>
           设置
         </n-button>
-        <n-button text :focusable="false" @click="handleRefresh" :loading="refreshing || loading" class="action-btn">
+        <n-button text @click="handleRefresh()" :loading="refreshing || loading" class="action-btn">
           <template #icon><n-icon><RefreshOutline /></n-icon></template>
           刷新远端
         </n-button>
@@ -74,6 +74,11 @@
         <span class="asset-summary-label">已启用</span>
         <span class="asset-summary-value">{{ enabledCount }}</span>
       </span>
+      <select v-if="scope === 'project'" v-model="sourceScope" aria-label="技能来源" class="scope-filter">
+        <option value="all">全部来源</option>
+        <option value="project">当前项目</option>
+        <option value="user">继承自用户级</option>
+      </select>
     </div>
 
     <!-- 搜索筛选 -->
@@ -96,14 +101,27 @@
           </n-empty>
         </div>
         <div v-else class="asset-list">
-          <SkillCard
-            v-for="skill in filteredSkills"
-            :key="skill.controlKey || skill.key"
-            :skill="skill"
-            :toggling="!!togglingKeys[skill.controlKey || skill.key]"
-            :panel-scope="props.scope"
-            @toggle="handleToggle"
-          />
+          <template v-for="skill in filteredSkills" :key="skill.controlKey || skill.key">
+            <SkillCard
+              :skill="skill"
+              :toggling="!!togglingKeys[skill.controlKey || skill.key]"
+              :panel-scope="props.scope"
+              @click="handleCardClick"
+              @toggle="handleToggle"
+            />
+            <section v-if="skill.updateAvailable && skill.sourceScope === props.scope" class="update-preview">
+              正在使用旧版 · {{ skill.name }}
+              <n-button size="small" :disabled="updating" @click="reviewUpdate(skill)">预览更新</n-button>
+              <template v-if="review?.controlKey === skill.controlKey">
+                <p>仅更新 {{ currentPlatformLabel }} · {{ review.path }}</p>
+                <div v-for="change in review.changes" :key="change.file">{{ change.type }} · {{ change.file }}</div>
+                当前 SKILL.md<pre>{{ review.before }}</pre>
+                新版 SKILL.md<pre>{{ review.after }}</pre>
+                <n-button size="small" :disabled="updating" @click="review = null">取消</n-button>
+                <n-button size="small" type="primary" :loading="updating" @click="confirmUpdate">确认更新</n-button>
+              </template>
+            </section>
+          </template>
         </div>
       </n-spin>
     </div>
@@ -117,6 +135,10 @@
       刷新任务：{{ refreshStatusText }}
       <span v-if="refreshTask?.fetchedSkills !== undefined"> · 已处理 {{ refreshTask.fetchedSkills }} 个 Skill</span>
       <span v-if="refreshTask?.failedRepos?.length"> · 失败仓库 {{ refreshTask.failedRepos.length }}</span>
+    </div>
+    <div v-for="repo in failedSources" :key="repo.repoId" class="update-preview">
+      {{ repo.repoId }} · {{ repo.error || '刷新失败' }}
+      <n-button size="small" :disabled="refreshing" @click="handleRefresh(repo.repoId)">仅重试此源</n-button>
     </div>
 
     <!-- 弹窗组件 -->
@@ -145,7 +167,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { NButton, NIcon, NInput, NSelect, NSpin, NEmpty, useMessage } from 'naive-ui'
 import { ArrowBackOutline, AddOutline, GitBranchOutline, RefreshOutline, SearchOutline, ExtensionPuzzleOutline, InformationCircleOutline, CloudDownloadOutline, SettingsOutline } from '@vicons/ionicons5'
-import { getSkills, refreshSkills, getSkillRefreshTask, toggleSkill } from '../api/skills'
+import { getSkills, refreshSkills, getSkillRefreshTask, toggleSkill, previewSkillUpdate, setSkillDistribution } from '../api/skills'
 import { setProjectSkillEnabled } from '../api/project-config'
 import { importFromClaude } from '../api/config-registry'
 import SkillCard from './SkillCard.vue'
@@ -177,6 +199,10 @@ const loading = ref(false)
 const skills = ref([])
 const searchQuery = ref('')
 const filterStatus = ref('all')
+const sourceScope = ref('all')
+const review = ref(null)
+const updating = ref(false)
+const failedSources = ref([])
 const showRepoManager = ref(false)
 const showCreateModal = ref(false)
 const showDetailDrawer = ref(false)
@@ -231,6 +257,9 @@ const refreshStatusText = computed(() => {
 
 const filteredSkills = computed(() => {
   let result = skills.value
+  if (props.scope === 'project' && sourceScope.value !== 'all') {
+    result = result.filter(skill => (skill.sourceScope || 'user') === sourceScope.value)
+  }
   if (filterStatus.value === 'enabled') result = result.filter(s => s.enabled)
   else if (filterStatus.value === 'disabled') result = result.filter(s => !s.enabled)
   if (searchQuery.value.trim()) {
@@ -296,6 +325,34 @@ async function handleImport() {
   }
 }
 
+async function reviewUpdate(skill) {
+  const epoch = refreshContextEpoch.value
+  try {
+    const result = await previewSkillUpdate(skill.controlKey, currentPlatform.value, scopeOptions.value)
+    if (epoch !== refreshContextEpoch.value) return
+    if (!result.fingerprint) throw new Error(result.message || '无法预览更新')
+    review.value = { ...result, controlKey: skill.controlKey }
+  } catch (error) {
+    message.error(error.response?.data?.message || error.message)
+  }
+}
+
+async function confirmUpdate() {
+  if (!review.value || updating.value) return
+  updating.value = true
+  try {
+    const result = await setSkillDistribution(review.value.controlKey, currentPlatform.value, true, review.value.fingerprint, scopeOptions.value)
+    if (!result.success || result.status !== 'enabled') throw new Error(result.message || '更新失败')
+    message.success('已更新所选目标')
+  } catch (error) {
+    message.error(error.response?.data?.message || error.message)
+  } finally {
+    review.value = null
+    updating.value = false
+    await scanLocalSkills()
+  }
+}
+
 async function handleToggle(skill, enabled) {
   if (!supportsCurrentPlatform.value) return
   if (
@@ -317,6 +374,14 @@ async function handleToggle(skill, enabled) {
   const key = skill.controlKey
   togglingKeys.value[key] = true
   try {
+    if (skill.updateAvailable && !enabled) {
+      const stopped = await setSkillDistribution(key, currentPlatform.value, false, undefined, scopeOptions.value)
+      if (!stopped.success || stopped.status !== 'disabled') throw new Error(stopped.message || '关闭失败')
+      review.value = null
+      await scanLocalSkills()
+      message.success('已关闭所选目标')
+      return
+    }
     const result = props.scope === 'project'
       ? await setProjectSkillEnabled(props.projectPath, currentPlatform.value, key, enabled)
       : await toggleSkill(key, enabled, currentPlatform.value, scopeOptions.value)
@@ -347,7 +412,7 @@ async function handleToggle(skill, enabled) {
 }
 
 
-async function handleRefresh() {
+async function handleRefresh(repoId) {
   if (!supportsCurrentPlatform.value || refreshing.value) return
   const epoch = refreshContextEpoch.value
   const contextKey = JSON.stringify({
@@ -367,7 +432,7 @@ async function handleRefresh() {
   refreshing.value = true
   try {
     const platform = currentPlatform.value
-    const result = await refreshSkills(platform, scopeOptions.value)
+    const result = await refreshSkills(platform, repoId ? { ...scopeOptions.value, repoId } : scopeOptions.value)
     if (!isCurrent()) return
     refreshTask.value = result.task || null
     let task = result.task
@@ -382,6 +447,8 @@ async function handleRefresh() {
       refreshTask.value = task
     }
     if (!isCurrent()) return
+    const remaining = repoId ? failedSources.value.filter(repo => repo.repoId !== repoId) : []
+    failedSources.value = [...remaining, ...(task?.failedRepos || [])]
     if (task?.status === 'failed') {
       message.error(task.error || '远端刷新失败')
     } else if (task?.status === 'partial') {
@@ -442,6 +509,8 @@ watch([() => currentPlatform.value, () => props.scope, () => props.projectPath],
   refreshContextEpoch.value += 1
   refreshing.value = false
   refreshTask.value = null
+  review.value = null
+  failedSources.value = []
   ompSettingsEpoch.value += 1
   if (!supportsOmpSkillSettings(platform)) showOmpSettingsModal.value = false
   scanLocalSkills()
@@ -451,4 +520,14 @@ watch([() => currentPlatform.value, () => props.scope, () => props.projectPath],
 <style scoped>
 .back-btn { padding: 4px; }
 .action-btn { padding: 4px 8px; }
+.update-preview { padding: 10px; overflow-wrap: anywhere; color: var(--text-secondary); }
+.update-preview pre { max-height: 160px; overflow: auto; white-space: pre-wrap; }
+.scope-filter {
+  margin-left: auto;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  padding: 5px;
+  border-radius: 5px;
+}
 </style>

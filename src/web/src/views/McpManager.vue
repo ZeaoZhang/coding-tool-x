@@ -1,40 +1,33 @@
 <template>
-  <n-drawer v-model:show="visible" :width="drawerWidth" placement="right" :show-mask="true">
-    <n-drawer-content title="MCP 服务器管理" closable :native-scrollbar="false">
-      <template #header>
-        <div class="drawer-header">
-          <div class="header-title">
-            <n-icon :size="20" class="header-icon">
-              <ExtensionPuzzleOutline />
-            </n-icon>
-            <span>MCP 服务器管理</span>
-          </div>
-          <div class="header-actions">
-            <n-dropdown trigger="click" :options="exportOptions" @select="handleExport">
-              <n-button size="small" quaternary>
-                <template #icon>
-                  <n-icon><DownloadOutline /></n-icon>
-                </template>
-                导出
-              </n-button>
-            </n-dropdown>
-            <n-button size="small" type="primary" ghost @click="showPasteModal = true">
+  <div class="mcp-manager">
+    <div class="mcp-container">
+      <header class="page-header">
+        <h1>MCP 服务器管理</h1>
+        <div class="header-actions">
+          <n-dropdown trigger="click" :options="exportOptions" @select="handleExport">
+            <n-button quaternary>
               <template #icon>
-                <n-icon><CodeSlashOutline /></n-icon>
+                <n-icon><DownloadOutline /></n-icon>
               </template>
-              粘贴解析
+              导出
             </n-button>
-            <n-button size="small" type="primary" @click="openAddForm">
-              <template #icon>
-                <n-icon><DocumentTextOutline /></n-icon>
-              </template>
-              添加
-            </n-button>
-          </div>
+          </n-dropdown>
+          <n-button @click="showPasteModal = true">
+            <template #icon>
+              <n-icon><CodeSlashOutline /></n-icon>
+            </template>
+            粘贴解析
+          </n-button>
+          <n-button type="primary" aria-haspopup="dialog" @click="openAddForm">
+            <template #icon>
+              <n-icon><DocumentTextOutline /></n-icon>
+            </template>
+            添加
+          </n-button>
         </div>
-      </template>
+      </header>
 
-      <div class="mcp-container">
+      <section aria-label="MCP 服务器" :aria-busy="loading">
         <!-- 统计信息 -->
         <div class="stats-bar">
           <span class="stats-text">
@@ -44,7 +37,7 @@
               </template>
           </span>
           <n-dropdown trigger="click" :options="syncOptions" @select="handleSync">
-            <n-button size="tiny" quaternary>
+            <n-button size="small" quaternary :disabled="!syncOptions.length">
               <template #icon>
                 <n-icon><SyncOutline /></n-icon>
               </template>
@@ -56,7 +49,11 @@
         <!-- 服务器列表 -->
         <div class="server-list">
           <n-spin :show="loading">
-            <template v-if="serverList.length === 0 && !loading">
+            <div v-if="loadError" class="empty-state" role="alert">
+              <p class="empty-title">加载 MCP 服务器失败</p>
+              <n-button @click="loadServers">重试</n-button>
+            </div>
+            <template v-else-if="serverList.length === 0 && !loading">
               <div class="empty-state">
                 <n-icon :size="48" class="empty-icon">
                   <ExtensionPuzzleOutline />
@@ -66,7 +63,7 @@
               </div>
             </template>
 
-            <div v-else class="server-cards" ref="serverCardsRef">
+            <div v-else class="server-cards">
               <div
                 v-for="(server, index) in serverList"
                 :key="server.id"
@@ -76,7 +73,7 @@
                 @click="openServerDetail(server)"
                 @dragstart="handleDragStart($event, index)"
                 @dragend="handleDragEnd"
-                @dragover="handleDragOver($event, index)"
+                @dragover="handleDragOver"
                 @drop="handleDrop($event, index)"
               >
                 <div class="card-header">
@@ -84,7 +81,13 @@
                     <n-icon class="drag-handle" :size="14">
                       <ReorderFourOutline />
                     </n-icon>
-                    <span class="server-name">{{ server.name || server.id }}</span>
+                    <button
+                      type="button"
+                      class="server-name"
+                      :aria-label="`查看 ${server.name || server.id} 详情`"
+                      aria-haspopup="dialog"
+                      @click.stop="openServerDetail(server)"
+                    >{{ server.name || server.id }}</button>
                     <n-tag v-if="server.server?.type" size="tiny" :bordered="false" type="info">
                       {{ server.server.type }}
                     </n-tag>
@@ -93,6 +96,8 @@
                       <template #trigger>
                         <span
                           class="status-dot"
+                          role="img"
+                          :aria-label="getStatusText(server)"
                           :class="{
                             online: server.status === 'online',
                             error: server.status === 'error',
@@ -108,7 +113,8 @@
                       <template #trigger>
                         <n-button
                           quaternary
-                          size="tiny"
+                          size="small"
+                          :aria-label="`测试 ${server.name || server.id} 连接`"
                           :loading="testingServers[server.id]"
                           @click.stop="handleTestServer(server)"
                         >
@@ -119,12 +125,14 @@
                       </template>
                       测试连接
                     </n-tooltip>
-                    <n-button quaternary size="tiny" @click.stop="openEditForm(server)">
+                    <n-button quaternary size="small" :aria-label="`编辑 ${server.name || server.id}`"
+                      aria-haspopup="dialog" @click.stop="openEditForm(server)">
                       <template #icon>
                         <n-icon><CreateOutline /></n-icon>
                       </template>
                     </n-button>
-                    <n-button quaternary size="tiny" @click.stop="confirmDelete(server)">
+                    <n-button quaternary size="small" :aria-label="`删除 ${server.name || server.id}`"
+                      aria-haspopup="dialog" @click.stop="confirmDelete(server)">
                       <template #icon>
                         <n-icon><TrashOutline /></n-icon>
                       </template>
@@ -149,6 +157,7 @@
                   >
                     <n-switch
                       size="small"
+                      :aria-label="`${server.name || server.id} · ${platform.label || platform.title || platform.key}`"
                       :value="server.apps?.[platform.key] === true"
                       @update:value="(v) => toggleApp(server.id, platform.key, v)"
                     />
@@ -159,25 +168,23 @@
             </div>
           </n-spin>
         </div>
-      </div>
-    </n-drawer-content>
-  </n-drawer>
+      </section>
+    </div>
 
-  <!-- 添加/编辑表单 -->
-  <McpFormDrawer
-    v-model:visible="showForm"
-    :editing-server="editingServer"
-    :existing-ids="existingIds"
-    :platforms="mcpPlatforms"
-    @saved="handleSaved"
-  />
+    <McpFormModal
+      v-model:visible="showForm"
+      :editing-server="editingServer"
+      :existing-ids="existingIds"
+      :platforms="mcpPlatforms"
+      @saved="loadServers"
+    />
 
-  <!-- 粘贴配置弹窗 -->
-  <n-modal v-model:show="showPasteModal" preset="card" title="粘贴 MCP 配置" style="width: 600px; max-width: 90vw;">
-    <div class="paste-modal-content">
-      <p class="paste-hint">
-        粘贴 JSON 格式的 MCP 配置，支持单个或批量导入。格式示例：
-      </p>
+    <!-- 粘贴配置弹窗 -->
+    <n-modal v-model:show="showPasteModal" preset="card" title="粘贴 MCP 配置" aria-label="粘贴 MCP 配置" style="width: 600px; max-width: 90vw;">
+      <div class="paste-modal-content">
+        <p class="paste-hint">
+          粘贴 JSON 格式的 MCP 配置，支持单个或批量导入。格式示例：
+        </p>
       <pre class="paste-example">{
   "mcpServers": {
     "服务器名称": {
@@ -186,124 +193,127 @@
     }
   }
 }</pre>
-      <n-input
-        v-model:value="pasteContent"
-        type="textarea"
-        placeholder="在此粘贴 JSON 配置..."
-        :rows="8"
-        :status="parseError ? 'error' : undefined"
-      />
-      <p v-if="parseError" class="parse-error">{{ parseError }}</p>
-    </div>
-    <template #footer>
-      <div class="paste-modal-footer">
-        <n-button @click="showPasteModal = false">取消</n-button>
-        <n-button type="primary" @click="handleParse" :loading="parsing">
-          解析配置
-        </n-button>
+        <n-input
+          v-model:value="pasteContent"
+          type="textarea"
+          :input-props="{ 'aria-label': 'MCP JSON 配置' }"
+          placeholder="在此粘贴 JSON 配置..."
+          :rows="8"
+          :status="parseError ? 'error' : undefined"
+        />
+        <p v-if="parseError" class="parse-error" role="alert">{{ parseError }}</p>
       </div>
-    </template>
-  </n-modal>
+      <template #footer>
+        <div class="paste-modal-footer">
+          <n-button @click="showPasteModal = false">取消</n-button>
+          <n-button type="primary" @click="handleParse" :loading="parsing">
+            解析配置
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
 
-  <!-- 批量导入选择弹窗 -->
-  <n-modal v-model:show="showBatchModal" preset="card" title="选择要导入的 MCP 服务器" style="width: 650px; max-width: 90vw;">
-    <div class="batch-modal-content">
-      <div class="batch-actions">
-        <n-checkbox v-model:checked="selectAll" @update:checked="handleSelectAll">
-          全选 ({{ parsedServers.length }})
-        </n-checkbox>
-        <span class="batch-selected">已选择 {{ selectedServerIds.length }} 个</span>
-      </div>
+    <!-- 批量导入选择弹窗 -->
+    <n-modal v-model:show="showBatchModal" preset="card" title="选择要导入的 MCP 服务器" aria-label="选择要导入的 MCP 服务器" style="width: 650px; max-width: 90vw;">
+      <div class="batch-modal-content">
+        <div class="batch-actions">
+          <n-checkbox v-model:checked="selectAll" @update:checked="handleSelectAll">
+            全选 ({{ parsedServers.length }})
+          </n-checkbox>
+          <span class="batch-selected">已选择 {{ selectedServerIds.length }} 个</span>
+        </div>
 
-      <div class="batch-list">
-        <div
-          v-for="server in parsedServers"
-          :key="server.id"
-          class="batch-item"
-          :class="{ selected: selectedServerIds.includes(server.id), exists: isServerExists(server.id) }"
-        >
-          <n-checkbox
-            :checked="selectedServerIds.includes(server.id)"
-            :disabled="isServerExists(server.id)"
-            @update:checked="(v) => toggleServerSelection(server.id, v)"
-          />
-          <div class="batch-item-info">
-            <div class="batch-item-header">
-              <span class="batch-item-name">{{ server.id }}</span>
-              <n-tag v-if="isServerExists(server.id)" size="tiny" type="warning">已存在</n-tag>
-              <n-tag v-if="server.server?.type" size="tiny" :bordered="false" type="info">
-                {{ server.server.type }}
-              </n-tag>
-            </div>
-            <div class="batch-item-detail">
-              <span v-if="server.server?.command">{{ server.server.command }}</span>
-              <span v-if="server.server?.args?.length" class="batch-args">
-                {{ server.server.args.slice(0, 3).join(' ') }}{{ server.server.args.length > 3 ? '...' : '' }}
-              </span>
+        <div class="batch-list">
+          <div
+            v-for="server in parsedServers"
+            :key="server.id"
+            class="batch-item"
+            :class="{ selected: selectedServerIds.includes(server.id), exists: isServerExists(server.id) }"
+          >
+            <n-checkbox
+              :aria-label="server.id"
+              :checked="selectedServerIds.includes(server.id)"
+              :disabled="isServerExists(server.id)"
+              @update:checked="(v) => toggleServerSelection(server.id, v)"
+            />
+            <div class="batch-item-info">
+              <div class="batch-item-header">
+                <span class="batch-item-name">{{ server.id }}</span>
+                <n-tag v-if="isServerExists(server.id)" size="tiny" type="warning">已存在</n-tag>
+                <n-tag v-if="server.server?.type" size="tiny" :bordered="false" type="info">
+                  {{ server.server.type }}
+                </n-tag>
+              </div>
+              <div class="batch-item-detail">
+                <span v-if="server.server?.command">{{ server.server.command }}</span>
+                <span v-if="server.server?.args?.length" class="batch-args">
+                  {{ server.server.args.slice(0, 3).join(' ') }}{{ server.server.args.length > 3 ? '...' : '' }}
+                </span>
+              </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
-    <template #footer>
-      <div class="batch-modal-footer">
-        <n-button @click="showBatchModal = false">取消</n-button>
-        <n-button
-          type="primary"
-          :disabled="selectedServerIds.length === 0"
-          :loading="importing"
-          @click="handleBatchImport"
-        >
-          导入选中 ({{ selectedServerIds.length }})
-        </n-button>
-      </div>
-    </template>
-  </n-modal>
+      <template #footer>
+        <div class="batch-modal-footer">
+          <n-button @click="showBatchModal = false">取消</n-button>
+          <n-button
+            type="primary"
+            :disabled="selectedServerIds.length === 0"
+            :loading="importing"
+            @click="handleBatchImport"
+          >
+            导入选中 ({{ selectedServerIds.length }})
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
 
-  <!-- 导出预览弹窗 -->
-  <n-modal v-model:show="showExportModal" preset="card" title="导出 MCP 配置" style="width: 650px; max-width: 90vw;">
-    <div class="export-modal-content">
-      <div class="export-info">
-        <span>格式: {{ exportData.format }}</span>
-        <span>文件名: {{ exportData.filename }}</span>
+    <!-- 导出预览弹窗 -->
+    <n-modal v-model:show="showExportModal" preset="card" title="导出 MCP 配置" aria-label="导出 MCP 配置" style="width: 650px; max-width: 90vw;">
+      <div class="export-modal-content">
+        <div class="export-info">
+          <span>格式: {{ exportData.format }}</span>
+          <span>文件名: {{ exportData.filename }}</span>
+        </div>
+        <n-input
+          :value="exportData.content"
+          type="textarea"
+          :input-props="{ 'aria-label': '导出内容' }"
+          readonly
+          :rows="12"
+          class="export-content"
+        />
       </div>
-      <n-input
-        :value="exportData.content"
-        type="textarea"
-        readonly
-        :rows="12"
-        class="export-content"
-      />
-    </div>
-    <template #footer>
-      <div class="export-modal-footer">
-        <n-button @click="showExportModal = false">关闭</n-button>
-        <n-button @click="copyExportContent">
-          <template #icon>
-            <n-icon><CopyOutline /></n-icon>
-          </template>
-          复制
-        </n-button>
-        <n-button type="primary" @click="downloadExport">
-          <template #icon>
-            <n-icon><DownloadOutline /></n-icon>
-          </template>
-          下载
-        </n-button>
-      </div>
-    </template>
-  </n-modal>
+      <template #footer>
+        <div class="export-modal-footer">
+          <n-button @click="showExportModal = false">关闭</n-button>
+          <n-button @click="copyExportContent">
+            <template #icon>
+              <n-icon><CopyOutline /></n-icon>
+            </template>
+            复制
+          </n-button>
+          <n-button type="primary" @click="downloadExport">
+            <template #icon>
+              <n-icon><DownloadOutline /></n-icon>
+            </template>
+            下载
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
 
-  <!-- 服务器详情抽屉 -->
-  <McpServerDetailDrawer
-    v-model:visible="showDetailDrawer"
-    :server="selectedServer"
-  />
+    <McpServerDetailModal
+      v-model:visible="showDetail"
+      :server="selectedServer"
+    />
+  </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, reactive } from 'vue'
-import { NDrawer, NDrawerContent, NButton, NIcon, NSpin, NTag, NSwitch, NDropdown, NModal, NInput, NCheckbox, NTooltip } from 'naive-ui'
+import { ref, computed, watch, reactive, onMounted } from 'vue'
+import { NButton, NIcon, NSpin, NTag, NSwitch, NDropdown, NModal, NInput, NCheckbox, NTooltip } from 'naive-ui'
 import {
   ExtensionPuzzleOutline, CreateOutline, TrashOutline, SyncOutline,
   CodeSlashOutline, DocumentTextOutline, DownloadOutline, PlayOutline,
@@ -311,33 +321,18 @@ import {
 } from '@vicons/ionicons5'
 import {
   getAllServers, toggleServerApp, deleteServer, importFromPlatform,
-  saveServer, testServer, updateServerOrder, exportServers, getExportDownloadUrl
+  saveServer, testServer, updateServerOrder, exportServers
 } from '../api/mcp'
 import message, { dialog } from '../utils/message'
 import { showMcpError } from '../utils/mcp-error'
 import { copyTextToClipboard } from '../utils/clipboard'
-import McpFormDrawer from './McpFormDrawer.vue'
-import { useResponsiveDrawer } from '../composables/useResponsiveDrawer'
+import McpFormModal from '../components/McpFormModal.vue'
+import McpServerDetailModal from '../components/McpServerDetailModal.vue'
 import { useEnabledCliPlatforms } from '../composables/useEnabledCliPlatforms'
 import { isLegacyPlatformKey } from '../api/client'
 
-const { drawerWidth } = useResponsiveDrawer(720)
-
-const props = defineProps({
-  visible: {
-    type: Boolean,
-    default: false
-  }
-})
-
-const emit = defineEmits(['update:visible'])
-
-const visible = computed({
-  get: () => props.visible,
-  set: (val) => emit('update:visible', val)
-})
-
-const loading = ref(false)
+const loading = ref(true)
+const loadError = ref(false)
 const servers = ref({})
 const showForm = ref(false)
 const editingServer = ref(null)
@@ -347,7 +342,6 @@ const testingServers = reactive({})
 
 // 拖拽排序相关
 const draggedIndex = ref(null)
-const serverCardsRef = ref(null)
 
 // 粘贴配置相关
 const showPasteModal = ref(false)
@@ -365,8 +359,7 @@ const importing = ref(false)
 const showExportModal = ref(false)
 const exportData = ref({ format: '', content: '', filename: '' })
 
-// 服务器详情抽屉
-const showDetailDrawer = ref(false)
+const showDetail = ref(false)
 const selectedServer = ref(null)
 
 const serverList = computed(() => {
@@ -449,12 +442,16 @@ function isServerExists(id) {
 // 加载服务器列表
 async function loadServers() {
   loading.value = true
+  loadError.value = false
   try {
     const result = await getAllServers()
     if (result.success) {
       servers.value = result.servers
+    } else {
+      loadError.value = true
     }
   } catch (err) {
+    loadError.value = true
     console.error('Failed to load MCP servers:', err)
     message.error('加载 MCP 服务器失败')
   } finally {
@@ -594,7 +591,7 @@ function handleDragEnd() {
   draggedIndex.value = null
 }
 
-function handleDragOver(event, index) {
+function handleDragOver(event) {
   event.preventDefault()
   event.dataTransfer.dropEffect = 'move'
 }
@@ -641,15 +638,10 @@ function openEditForm(server) {
   showForm.value = true
 }
 
-// 保存成功回调
-function handleSaved() {
-  loadServers()
-}
-
 // 打开服务器详情
 function openServerDetail(server) {
   selectedServer.value = server
-  showDetailDrawer.value = true
+  showDetail.value = true
 }
 
 // 解析粘贴的配置
@@ -841,12 +833,7 @@ async function handleBatchImport() {
   }
 }
 
-// 监听抽屉打开
-watch(() => props.visible, (val) => {
-  if (val) {
-    loadServers()
-  }
-})
+onMounted(loadServers)
 
 // 关闭粘贴弹窗时清空
 watch(showPasteModal, (val) => {
@@ -857,39 +844,47 @@ watch(showPasteModal, (val) => {
 </script>
 
 <style scoped>
+.mcp-manager {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(14px, 3vw, 36px);
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  overflow-wrap: anywhere;
+}
+
 .mcp-container {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.drawer-header {
+.page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  width: 100%;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
-.header-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 16px;
+h1 {
+  margin: 0;
+  font-size: 22px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.header-icon {
-  color: #18a058;
-}
-
 .header-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .stats-bar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
@@ -904,7 +899,7 @@ watch(showPasteModal, (val) => {
 }
 
 .server-list {
-  min-height: 200px;
+  margin-top: 16px;
 }
 
 .empty-state {
@@ -935,24 +930,28 @@ watch(showPasteModal, (val) => {
 }
 
 .server-cards {
-  display: flex;
-  flex-direction: column;
+  min-height: 120px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  align-content: start;
   gap: 12px;
 }
 
 .server-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   padding: 16px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-primary);
   border-radius: 8px;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease;
   cursor: pointer;
 }
 
-.server-card:hover {
-  border-color: rgba(24, 160, 88, 0.3);
-  box-shadow: 0 2px 8px rgba(24, 160, 88, 0.08);
-  transform: translateY(-1px);
+.server-card:hover,
+.server-card:focus-within {
+  border-color: var(--text-tertiary);
 }
 
 .server-card.dragging {
@@ -967,6 +966,8 @@ watch(showPasteModal, (val) => {
 
 .card-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
@@ -974,6 +975,8 @@ watch(showPasteModal, (val) => {
 
 .card-title {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -989,9 +992,25 @@ watch(showPasteModal, (val) => {
 }
 
 .server-name {
+  padding: 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
   font-size: 14px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.server-name:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.server-name:hover {
+  text-decoration: underline;
 }
 
 /* 状态指示器 */
@@ -1025,12 +1044,11 @@ watch(showPasteModal, (val) => {
 .card-actions {
   display: flex;
   gap: 4px;
-  opacity: 0;
-  transition: opacity 0.2s ease;
+  margin-left: auto;
 }
 
-.server-card:hover .card-actions {
-  opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+  .status-dot.testing { animation: none; }
 }
 
 .card-desc {
@@ -1042,12 +1060,15 @@ watch(showPasteModal, (val) => {
 
 .card-tags {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 12px;
 }
 
 .card-apps {
   display: flex;
+  margin-top: auto;
+  flex-wrap: wrap;
   gap: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border-primary);
@@ -1055,6 +1076,7 @@ watch(showPasteModal, (val) => {
 
 .app-toggle {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   cursor: pointer;
@@ -1156,6 +1178,8 @@ watch(showPasteModal, (val) => {
 
 .batch-item-header {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
@@ -1194,6 +1218,8 @@ watch(showPasteModal, (val) => {
 
 .export-info {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   gap: 16px;
   font-size: 13px;
   color: var(--text-secondary);

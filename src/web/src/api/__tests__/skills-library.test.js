@@ -9,7 +9,7 @@ vi.mock('../client', () => ({
   client: mocks
 }))
 
-import { getSkillLibrary, setSkillDistribution } from '../skills'
+import { applySkillMigration, getSkillLibrary, restoreSkillMigration, setSkillDistribution } from '../skills'
 
 beforeEach(() => {
   mocks.get.mockReset()
@@ -46,4 +46,21 @@ it('sends the source controlKey and destination platform to the distribution end
     enabled: true
   })
   expect(result).toEqual({ success: true, status: 'enabled' })
+})
+
+it('does not drop an explicit empty group selection or accept client restore paths', async () => {
+  await applySkillMigration('plan', {}, [])
+  expect(mocks.put).toHaveBeenCalledWith('/skills/library/migration', {
+    fingerprint: 'plan', selections: {}, selectedGroupIds: []
+  })
+  await restoreSkillMigration('record')
+  expect(mocks.put).toHaveBeenLastCalledWith('/skills/library/migrations/record/restore')
+})
+
+it('keeps confirmation scoped to the reviewed project and target', async () => {
+  await setSkillDistribution('project-only', 'codex', true, 'reviewed', { scope: 'project', cwd: '/tmp/project' })
+  expect(mocks.put).toHaveBeenCalledWith('/skills/distribution', {
+    controlKey: 'project-only', platform: 'codex', enabled: true, fingerprint: 'reviewed',
+    scope: 'project', cwd: '/tmp/project'
+  })
 })

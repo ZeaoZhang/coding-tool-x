@@ -78,13 +78,13 @@ function showHelp() {
   console.log(chalk.gray('Vibe Coding 增强工作助手 - 智能会话管理、动态渠道切换、全局搜索、实时监控\n'));
 
   console.log(chalk.yellow('[START] 服务管理:'));
-  console.log('  ctx start               启动所有服务（后台运行）');
-  console.log('  ctx stop                停止所有服务');
-  console.log('  ctx restart             重启所有服务');
+  console.log('  ctx start               后台启动 Web UI，恢复已验证的托管代理');
+  console.log('  ctx stop                停止本实例的后台服务（不解除托管）');
+  console.log('  ctx restart             安全停止成功后重启后台服务');
   console.log('  ctx status              查看服务状态\n');
 
   console.log(chalk.yellow('[UI] UI 管理:'));
-  console.log('  ctx ui                  前台启动 Web UI（仅本地访问）');
+  console.log('  ctx ui                  前台启动 Web UI（仅本地访问，Ctrl+C 安全退出）');
   console.log('  ctx ui --https          前台启动 Web UI（本地 HTTPS）');
   console.log('  ctx ui --host           前台启动 Web UI（允许 LAN 访问，远程写默认关闭）');
   console.log('  ctx ui --hosts          前台启动 Web UI（同 --host）');
@@ -102,6 +102,7 @@ function showHelp() {
     const proxyLabel = entry.proxyLabel || '代理';
     console.log(`  ctx ${entry.command} start        启动 ${entry.label} ${proxyLabel}`);
     console.log(`  ctx ${entry.command} stop         停止 ${entry.label} ${proxyLabel}`);
+    console.log(`  ctx ${entry.command} restart      重启 ${entry.label} ${proxyLabel}`);
     console.log(`  ctx ${entry.command} status       查看 ${entry.label} ${proxyLabel}状态`);
   });
   console.log(chalk.gray('  (平台命令由 Registry 配置派生)\n'));
@@ -126,7 +127,10 @@ function showHelp() {
   console.log('  ctx update              检查并更新到最新版本');
   console.log('  ctx doctor              系统诊断');
   console.log('  ctx port                配置端口');
-  console.log('  ctx reset               重置配置');
+  console.log('  ctx reset               仅恢复 Claude Code 的代理设置，不重置其他平台或 CTX 数据');
+  console.log('  ctx restore --list      列出可检查的配置变更记录');
+  console.log('  ctx restore <id> --preview  预览恢复指定记录的影响');
+  console.log('  ctx restore <id> --apply    应用指定记录的恢复');
   console.log('  ctx security reset      关闭访问密码');
   console.log('  ctx --version, -v       显示版本');
   console.log('  ctx --help, -h          显示帮助\n');
@@ -143,7 +147,8 @@ function showHelp() {
   console.log('  ctx plugin update --all   更新所有插件\n');
 
   console.log(chalk.yellow('[TIP] 快速开始:'));
-  console.log(chalk.gray('  $ ctx start          # 后台启动服务（推荐）'));
+  console.log(chalk.gray('  $ ctx ui             # 前台试用，Ctrl+C 退出'));
+  console.log(chalk.gray('  $ ctx start          # 需要常驻时后台启动'));
   console.log(chalk.gray('  $ ctx status         # 查看服务状态'));
   console.log(chalk.gray('  $ ctx logs           # 查看实时日志'));
   console.log(chalk.gray('  $ ctx stop           # 停止服务\n'));
@@ -178,43 +183,72 @@ async function dispatchPlatformCommand(platform, args = [], dependencies = {}) {
       await proxyStatus(channel, options);
       return;
     default:
-      console.log(chalk.red(`\n[ERROR] 未知操作: ${action}\n`));
-      console.log(chalk.gray('支持的操作: start, stop, restart, status\n'));
+      throw new Error(`未知操作: ${action}，支持的操作: start, stop, restart, status`);
   }
 }
 
 let processShutdownPromise = null;
+let uiStartup;
+let standaloneStartup;
+let interactive = false;
 
-async function stopOwnedOmpGatewayBeforeExit() {
-  try {
-    const {
-      getOmpProxyStatus,
-      stopOmpProxyServer
-    } = require('./platforms/drivers/omp/proxy-implementation');
-    if (getOmpProxyStatus().running) {
-      const preserveManagedMode = process.argv.includes('--daemon');
-      await stopOmpProxyServer({ forceAfterMs: 1500, preserveManagedMode });
-    }
-  } catch (error) {
-    console.error(chalk.yellow(`[WARN]  OMP 动态网关退出清理失败: ${error.message}`));
+async function runUI() {
+  if (uiStartup) throw new Error('本实例已经启动 Web UI');
+  uiStartup = require('./commands/ui').handleUI();
+  await uiStartup;
+  if (process.argv.includes('--daemon') && !processShutdownPromise) {
+    require('./commands/daemon').recordDaemonState('ready');
+    process.send?.('ready');
   }
 }
 
+// 保留独立的 Claude 前台模式。信号仅由下面的统一退出流程处理。
+async function startStandaloneProxy() {
+  const native = require('./platforms/drivers/claude/native-config-implementation');
+  const { startProxyServer } = require('./platforms/drivers/claude/proxy-implementation');
+  if (!native.settingsExists()) throw new Error('未找到 Claude Code settings.json');
+  const { env } = native.readSettings();
+  const port = loadConfig().ports?.proxy || 20088;
+  const managed = env?.ANTHROPIC_BASE_URL === `http://127.0.0.1:${port}` && env.ANTHROPIC_API_KEY === 'PROXY_KEY';
+  if (!managed && (native.hasBackup() || native.isProxyConfig())) {
+    throw new Error('已有备份或其他代理指向，未覆盖 Claude 设置。请检查 ctx restore --list');
+  }
+  const started = await startProxyServer();
+  if (!started.success || started.port !== port) throw new Error('Claude 代理启动失败');
+  if (!managed && !native.setProxyConfig(port)?.success) throw new Error('Claude 配置更新失败');
+  console.log('Ctrl+C 停止代理；退出后使用 ctx proxy stop 或 ctx reset 恢复 Claude 配置。');
+}
+
 function shutdownProcess(code = 0, error = null) {
+  if (error) console.error(chalk.red(`[ERROR] ${error.message || error}`));
+  if (code) process.exitCode = code;
   if (processShutdownPromise) return processShutdownPromise;
-  processShutdownPromise = (async () => {
-    await stopOwnedOmpGatewayBeforeExit();
-    eventBus.emitSync('cli:shutdown', {});
-    PluginManager.shutdownPlugins();
+  const daemon = Boolean(uiStartup && process.argv.includes('--daemon'));
+  async function cleanup(label, operation) {
     try {
-      await require('./server/services/statistics-service').shutdownStatistics();
-    } catch (flushError) {
-      console.error(`[WARN] Statistics flush failed during shutdown: ${flushError.message}`);
+      await operation();
+    } catch (failure) {
+      process.exitCode = 1;
+      console.error(chalk.red(`[ERROR] ${label}: ${failure.message}`));
     }
-    if (error) {
-      console.error(error);
+  }
+  processShutdownPromise = (async () => {
+    if (uiStartup) {
+      // 启动期间收到退出信号时，等待已有的启动事务结束，再关闭入口。
+      const server = await uiStartup.catch(() => null);
+      if (server) await cleanup('关闭 Web UI 失败', () => require('./server').stopServer(server));
     }
-    process.exit(code);
+    if (standaloneStartup) await standaloneStartup.catch(() => null);
+    if (uiStartup || interactive || standaloneStartup) {
+      await cleanup('代理退出清理失败', () => require('./server').stopOwnedProxies({ preserveManagedMode: daemon }));
+    }
+    await cleanup('退出通知失败', () => eventBus.emitSync('cli:shutdown', {}));
+    await cleanup('插件退出失败', () => PluginManager.shutdownPlugins());
+    await cleanup('统计写入失败', () => require('./server/services/statistics-service').shutdownStatistics());
+    if (daemon) {
+      await cleanup('退出回执写入失败', () => require('./commands/daemon').recordDaemonState(process.exitCode ? 'failed' : 'stopped'));
+    }
+    process.exit(process.exitCode || 0);
   })();
   return processShutdownPromise;
 }
@@ -226,13 +260,18 @@ process.on('uncaughtException', (err) => {
   void shutdownProcess(terminalError ? 0 : 1, terminalError ? null : err);
 });
 
-// 处理进程退出信号，OMP 必须先排空并恢复原生配置。
+// 前台和 PM2 共用一个退出流程；重复信号不能跳过排空或触发第二次恢复。
 process.on('SIGINT', () => {
   void shutdownProcess(0);
 });
 process.on('SIGTERM', () => {
   void shutdownProcess(0);
 });
+if (process.argv.includes('--daemon') && process.send) {
+  process.on('message', message => {
+    if (message === 'shutdown') void shutdownProcess();
+  });
+}
 
 /**
  * 主函数
@@ -257,9 +296,7 @@ async function main({ menuDependencies } = {}) {
 
   // LAN 快捷入口，等同于 ctx ui --host/--hosts
   if (hasHostFlag(process.argv) && !args.some((arg) => arg && !arg.startsWith('-'))) {
-    const { handleUI } = require('./commands/ui');
-    await handleUI();
-    return;
+    return runUI();
   }
 
   // daemon 命令兼容（保持与 README 中旧命令一致）
@@ -298,12 +335,15 @@ async function main({ menuDependencies } = {}) {
       return;
     }
 
-    console.log(chalk.red(`\n[ERROR] 未知 daemon 子命令: ${subCommand}\n`));
-    console.log(chalk.gray('支持的命令: start, stop, restart, status, logs\n'));
+    throw new Error(`未知 daemon 子命令: ${subCommand}，支持的命令: start, stop, restart, status, logs`);
+  }
+
+  if (args[0] === 'restore') {
+    await require('./commands/restore').handleRestore(args.slice(1));
     return;
   }
 
-  // reset 命令 - 恢复默认配置
+  // reset 只处理 Claude Code 代理配置。
   if (args[0] === 'reset') {
     await resetConfig();
     return;
@@ -360,8 +400,7 @@ async function main({ menuDependencies } = {}) {
       return finishCli(0);
     } else {
       // 默认前台运行
-      const { handleUI } = require('./commands/ui');
-      await handleUI();
+      return runUI();
     }
     return;
   }
@@ -442,28 +481,24 @@ async function main({ menuDependencies } = {}) {
     return;
   }
 
-  // 代理命令
+  // 独立代理不是 UI 子进程；另一条命令不能仅凭端口结束它。
   if (args[0] === 'proxy') {
-    const { handleProxyStart, handleProxyStop, handleProxyStatus } = require('./commands/proxy');
-    const subCommand = args[1] || 'start';
-
-    switch (subCommand) {
+    switch (args[1] || 'start') {
       case 'start':
-        await handleProxyStart();
-        return;
-
+        standaloneStartup = startStandaloneProxy();
+        return standaloneStartup;
       case 'stop':
-        await handleProxyStop();
+        return resetConfig();
+      case 'status': {
+        const port = loadConfig().ports?.proxy || 20088;
+        const busy = await require('./utils/port-helper').isPortInUse(port);
+        console.log(busy
+          ? `端口 ${port} 已被占用，无法确认是否为独立 Claude 代理。`
+          : `端口 ${port} 未监听。恢复 Claude 配置请使用 ctx reset。`);
         return;
-
-      case 'status':
-        handleProxyStatus();
-        return;
-
+      }
       default:
-        // 默认执行 start
-        await handleProxyStart();
-        return;
+        throw new Error('未知代理操作，支持的操作: start, stop, status');
     }
   }
 
@@ -492,6 +527,7 @@ async function main({ menuDependencies } = {}) {
     return;
   }
 
+  interactive = true;
   while (true) {
     // 显示主菜单
     const { showMainMenu } = require('./ui/menu');
@@ -579,9 +615,7 @@ async function main({ menuDependencies } = {}) {
         break;
 
       case 'ui': {
-        const { handleUI } = require('./commands/ui');
-        await handleUI();
-        break;
+        return runUI();
       }
 
       case 'port-config':
@@ -769,8 +803,7 @@ async function main({ menuDependencies } = {}) {
 
       case 'exit':
         console.log('\n[BYE] 再见！\n');
-        finishCli(0);
-        break;
+        return finishCli(0);
 
       default:
         console.log('未知操作');
@@ -791,7 +824,6 @@ main().catch((error) => {
 module.exports = {
   _test: {
     dispatchPlatformCommand,
-    showHelp,
-    stopOwnedOmpGatewayBeforeExit
+    showHelp
   }
 };

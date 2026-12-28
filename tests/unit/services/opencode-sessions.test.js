@@ -273,11 +273,12 @@ describe('opencode-sessions', () => {
   });
 
   describe('searchSessions', () => {
-    test('finds sessions by keyword in messages and parts', () => {
+    test('finds user messages and excludes assistant parts', () => {
       const results = opencodeSessions.searchSessions('needle');
       expect(results).toHaveLength(1);
       expect(results[0].sessionId).toBe('ses-1');
-      expect(results[0].matches.length).toBeGreaterThanOrEqual(1);
+      expect(results[0].matches).toEqual([expect.objectContaining({ role: 'user' })]);
+      expect(opencodeSessions.searchSessions('assistant needle response')).toEqual([]);
     });
 
     test('returns empty for no matches', () => {

@@ -1,100 +1,108 @@
 const fs = require('fs');
-const { PATHS, NATIVE_PATHS, ensureStorageDirMigrated } = require('./config/paths');
-const { isWindowsLikePlatform } = require('./utils/home-dir');
+const { PATHS, NATIVE_PATHS } = require('./config/paths');
+const { loadConfig } = require('./config/loader');
+const { isPortInUse } = require('./utils/port-helper');
+const { recordChange, watchResource, stageNative } = require('./server/services/restore-service');
 
-function buildEchoCommand(value) {
-  if (isWindowsLikePlatform(process.platform, process.env)) {
-    return `cmd /c echo ${value}`;
+function parseObject(content, label) {
+  try {
+    const value = JSON.parse(content);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {
+    // JSON 解析异常可能包含凭据。
   }
-  return `echo '${value}'`;
+  throw new Error(`Claude ${label} 格式无效，未恢复配置`);
 }
 
-// 恢复配置到默认状态
-async function resetConfig() {
-  console.log('\n开始恢复默认配置...\n');
-  ensureStorageDirMigrated();
-
-  try {
-    // 1. 尝试停止代理服务器（如果正在运行）
-    try {
-      const { stopProxyServer, getProxyStatus } = require('./platforms/drivers/claude/proxy-implementation');
-      const status = getProxyStatus();
-
-      if (status.running) {
-        console.log('检测到代理服务正在运行，正在停止...');
-        await stopProxyServer();
-        console.log('[OK] 代理服务已停止');
-      }
-    } catch (err) {
-      // 代理服务未运行或模块加载失败，继续处理本地文件
-      console.log('代理服务未运行，继续恢复配置...');
-    }
-
-    // 2. 检查并恢复 settings.json
-    const settingsPath = NATIVE_PATHS.claude.settings;
-    const backupPath = NATIVE_PATHS.claude.settingsBackup;
-
-    if (fs.existsSync(backupPath)) {
-      console.log('发现备份文件，正在恢复...');
-      const backupContent = fs.readFileSync(backupPath, 'utf8');
-      fs.writeFileSync(settingsPath, backupContent, 'utf8');
-      fs.unlinkSync(backupPath);
-      console.log('[OK] 已从备份恢复 settings.json');
-    } else if (fs.existsSync(settingsPath)) {
-      // 检查是否是代理配置
-      const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      const baseUrl = settings?.env?.ANTHROPIC_BASE_URL || '';
-      const apiKey = settings?.env?.ANTHROPIC_API_KEY || '';
-
-      if (baseUrl.includes('127.0.0.1') || apiKey === 'PROXY_KEY') {
-        console.log('检测到代理配置，尝试恢复到正常渠道...');
-
-        // 读取激活的渠道
-        const activeChannelPath = PATHS.activeChannel.claude;
-        if (fs.existsSync(activeChannelPath)) {
-          const activeChannelData = JSON.parse(fs.readFileSync(activeChannelPath, 'utf8'));
-          const channelsPath = PATHS.channels.claude;
-
-          if (fs.existsSync(channelsPath)) {
-            const channelsData = JSON.parse(fs.readFileSync(channelsPath, 'utf8'));
-            const activeChannel = channelsData.channels.find(ch => ch.id === activeChannelData.activeChannelId);
-
-            if (activeChannel) {
-              // 恢复到激活的渠道
-              if (!settings.env) settings.env = {};
-              settings.env.ANTHROPIC_BASE_URL = activeChannel.baseUrl;
-              settings.env.ANTHROPIC_API_KEY = activeChannel.apiKey;
-              settings.apiKeyHelper = buildEchoCommand(activeChannel.apiKey);
-
-              fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
-              console.log(`[OK] 已恢复到渠道: ${activeChannel.name}`);
-
-              // 清理 active-channel.json
-              fs.unlinkSync(activeChannelPath);
-            } else {
-              console.log('[WARN]  无法找到激活的渠道，请手动配置 Claude Code');
-            }
-          }
-        } else {
-          console.log('[WARN]  未找到激活渠道信息，但已清除代理配置');
-          console.log('请手动配置 Claude Code 或通过 Web UI 管理渠道');
-        }
-      } else {
-        console.log('[OK] 配置文件正常，无需恢复');
-      }
-    } else {
-      console.log('[WARN]  未找到 settings.json 文件');
-    }
-
-    console.log('\n[OK] 配置恢复完成！\n');
-  } catch (err) {
-    console.error('[ERROR] 恢复配置时出错:', err.message);
-    console.log('\n您可以尝试手动恢复：');
-    console.log('1. 检查 ~/.claude/settings.json 文件');
-    console.log('2. 如果有 settings.json.cc-tool-backup 备份文件，手动恢复');
-    console.log('3. 或者通过 Web UI 重新配置渠道\n');
-    process.exit(1);
+function readSettings(content, label) {
+  const settings = parseObject(content, label);
+  if ('env' in settings && (!settings.env || typeof settings.env !== 'object' || Array.isArray(settings.env))) {
+    throw new Error(`Claude ${label} 的 env 格式无效`);
   }
+  return settings;
+}
+
+function restoreField(target, source, field) {
+  if (source && Object.hasOwn(source, field)) target[field] = source[field];
+  else delete target[field];
+}
+
+function channelForDirectMode(marker) {
+  const file = PATHS.channels.claude;
+  if (!marker || !fs.existsSync(file)) return null;
+  const { activeChannelId } = parseObject(marker, '激活渠道记录');
+  if (!activeChannelId || !fs.lstatSync(file).isFile()) return null;
+  const { channels } = parseObject(fs.readFileSync(file), '渠道配置');
+  const channel = Array.isArray(channels) && channels.find(ch => ch?.id === activeChannelId);
+  if (!channel || channel.enabled === false || typeof channel.apiKey !== 'string' || !channel.apiKey.trim() ||
+      channel.apiKey === 'PROXY_KEY' || !URL.canParse(channel.baseUrl)) return null;
+  const url = new URL(channel.baseUrl);
+  if (!['http:', 'https:'].includes(url.protocol) || /^(?:127\.|localhost$|\[::1\]$)/.test(url.hostname)) return null;
+  return channel;
+}
+
+async function resetConfig() {
+  const { settings, settingsBackup } = NATIVE_PATHS.claude;
+  const markerPath = PATHS.activeChannel.claude;
+  const port = loadConfig().ports?.proxy || 20088;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('Claude 代理端口无效，请检查 ctx port');
+  const endpoint = `http://127.0.0.1:${port}`;
+  const { getProxyStatus, stopProxyServer } = require('./platforms/drivers/claude/proxy-implementation');
+  if (getProxyStatus().running) {
+    const stopped = await stopProxyServer();
+    if (!stopped?.success || getProxyStatus().running) throw new Error('Claude 代理停止失败，未恢复配置');
+  }
+  if (await isPortInUse(port)) {
+    throw new Error(`Claude 端口 ${port} 仍被占用，未结束其他进程。请先检查 ctx claude status 或 ctx port`);
+  }
+
+  const { result } = recordChange('reset', () => {
+    const marker = watchResource('claude', markerPath).bytes;
+    const current = watchResource('claude', settings).bytes;
+    const backup = watchResource('claude', settingsBackup).bytes;
+    if (!current) throw new Error('未找到 Claude settings.json，未恢复配置');
+    const config = readSettings(current, 'settings.json');
+    const env = config.env;
+    if (env?.ANTHROPIC_BASE_URL !== endpoint || env.ANTHROPIC_API_KEY !== 'PROXY_KEY') {
+      if (backup || marker || env?.ANTHROPIC_API_KEY === 'PROXY_KEY' || env?.ANTHROPIC_BASE_URL === endpoint) {
+        throw new Error('无法确认 Claude 配置仍由 CTX 托管，已保留当前配置。请检查 ctx restore --list');
+      }
+      return 'unchanged';
+    }
+    if (config.apiKeyHelper && !["echo 'PROXY_KEY'", 'cmd /c echo PROXY_KEY'].includes(config.apiKeyHelper)) {
+      throw new Error('Claude apiKeyHelper 已变化，未覆盖用户配置');
+    }
+    if (backup) {
+      const original = readSettings(backup, '备份');
+      if (original.env?.ANTHROPIC_API_KEY === 'PROXY_KEY' || original.env?.ANTHROPIC_BASE_URL === endpoint) {
+        throw new Error('Claude 备份仍指向代理，无法恢复');
+      }
+      // 只还原 CTX 接管的字段，不撤销后续的权限、Hooks 等用户编辑。
+      restoreField(env, original.env, 'ANTHROPIC_BASE_URL');
+      restoreField(env, original.env, 'ANTHROPIC_API_KEY');
+      restoreField(config, original, 'apiKeyHelper');
+      if (!original.env && !Object.keys(env).length) delete config.env;
+    } else {
+      const channel = channelForDirectMode(marker);
+      if (!channel) throw new Error('Claude 缺少有效备份或可用的激活渠道，代理配置未清除。请检查 ctx restore --list');
+      env.ANTHROPIC_BASE_URL = channel.baseUrl;
+      env.ANTHROPIC_API_KEY = channel.apiKey;
+      // 不把渠道密钥拼入可执行的 shell 命令。
+      delete config.apiKeyHelper;
+    }
+    stageNative('claude', settings, JSON.stringify(config, null, 2), 0o600);
+    if (backup) stageNative('claude', settingsBackup, null);
+    if (marker) stageNative('claude', markerPath, null);
+    return backup ? 'restored' : 'direct';
+  }, { source: 'cli' });
+
+  if (result === 'unchanged') {
+    console.log('Claude 当前未使用 CTX 代理，无需恢复，未修改配置。');
+    return;
+  }
+  console.log(result === 'restored'
+    ? '[OK] 已从备份恢复 Claude Code 的代理设置。'
+    : '[OK] 无原始备份，Claude Code 已改为当前激活渠道直连，未还原历史配置。');
 }
 
 module.exports = { resetConfig };

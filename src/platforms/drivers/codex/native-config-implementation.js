@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { recorded, proxyOperations, stageNative, watchResource, afterWrite, afterCommit } = require('../../../server/services/restore-service');
 const path = require('path');
 const toml = require('toml');
 const tomlStringify = require('@iarna/toml').stringify;
@@ -64,6 +65,24 @@ function trySyncCodexUserEnvironment(envMap, options) {
   }
 }
 
+function stageProxyEnvironment(envMap, options, onSync) {
+  if (process.platform === 'win32') {
+    // PowerShell changes are not file replacements. Keep timeout handling
+    // and never execute them during preview or a rejected confirmation.
+    afterWrite(() => onSync(trySyncCodexUserEnvironment(envMap, options)));
+    return;
+  }
+  const result = syncCodexUserEnvironment(envMap, {
+    ...options,
+    transaction: {
+      read: file => watchResource('codex', file).bytes?.toString('utf8') ?? null,
+      stage: (file, content, mode) => stageNative('codex', file, content, mode),
+      afterCommit
+    }
+  });
+  afterCommit(() => onSync({ success: true, result }));
+}
+
 
 // 读取 config.toml
 function readConfig() {
@@ -121,7 +140,7 @@ function writeConfig(config) {
   try {
     const safeConfig = JSON.parse(JSON.stringify(config || {}));
     const content = tomlStringify(safeConfig);
-    fs.writeFileSync(getConfigPath(), content, 'utf8');
+    stageNative('codex', getConfigPath(), content);
   } catch (err) {
     throw new Error('Failed to write config.toml: ' + err.message);
   }
@@ -144,7 +163,7 @@ function readAuth() {
 function writeAuth(auth) {
   try {
     const content = JSON.stringify(auth, null, 2);
-    fs.writeFileSync(getAuthPath(), content, 'utf8');
+    stageNative('codex', getAuthPath(), content, 0o600);
   } catch (err) {
     throw new Error('Failed to write auth.json: ' + err.message);
   }
@@ -159,21 +178,17 @@ function backupSettings() {
 
     // 如果已经有备份，不覆盖
     if (hasBackup()) {
-      console.log('Backup already exists, skipping backup');
       return { success: true, alreadyExists: true };
     }
 
     // 备份 config.toml
-    const configContent = fs.readFileSync(getConfigPath(), 'utf8');
-    fs.writeFileSync(getConfigBackupPath(), configContent, 'utf8');
+    stageNative('codex', getConfigBackupPath(), watchResource('codex', getConfigPath()).bytes, 0o600);
 
     // 备份 auth.json (如果存在，主要用于 OAuth 状态回滚)
     if (authExists()) {
-      const authContent = fs.readFileSync(getAuthPath(), 'utf8');
-      fs.writeFileSync(getAuthBackupPath(), authContent, 'utf8');
+      stageNative('codex', getAuthBackupPath(), watchResource('codex', getAuthPath()).bytes, 0o600);
     }
 
-    console.log('Codex settings backed up');
     return { success: true, alreadyExists: false };
   } catch (err) {
     throw new Error('Failed to backup settings: ' + err.message);
@@ -206,31 +221,21 @@ function restoreSettings() {
 
     // 恢复 config.toml
     if (fs.existsSync(getConfigBackupPath())) {
-      const content = fs.readFileSync(getConfigBackupPath(), 'utf8');
-      fs.writeFileSync(getConfigPath(), content, 'utf8');
-      fs.unlinkSync(getConfigBackupPath());
+      stageNative('codex', getConfigPath(), watchResource('codex', getConfigBackupPath()).bytes);
+      stageNative('codex', getConfigBackupPath(), null);
     }
 
     // 恢复 auth.json
     if (fs.existsSync(getAuthBackupPath())) {
-      const content = fs.readFileSync(getAuthBackupPath(), 'utf8');
-      fs.writeFileSync(getAuthPath(), content, 'utf8');
-      fs.unlinkSync(getAuthBackupPath());
+      stageNative('codex', getAuthPath(), watchResource('codex', getAuthBackupPath()).bytes, 0o600);
+      stageNative('codex', getAuthBackupPath(), null);
     }
 
-    const envSync = trySyncCodexUserEnvironment({}, {
-      replace: false,
-      removeKeys: ['CC_PROXY_KEY']
-    });
-
-    // 清理 process.env 中的代理 key（与 setProxyConfig 中的设置对应）
-    delete process.env.CC_PROXY_KEY;
-
-    console.log('Codex settings restored from backup');
     const result = { success: true };
-    if (envSync.warning) {
-      result.envSyncWarning = envSync.warning;
-    }
+    stageProxyEnvironment({}, { replace: false, removeKeys: ['CC_PROXY_KEY'] }, envSync => {
+      delete process.env.CC_PROXY_KEY;
+      if (envSync.warning) result.envSyncWarning = envSync.warning;
+    });
     return result;
   } catch (err) {
     throw new Error('Failed to restore settings: ' + err.message);
@@ -240,18 +245,14 @@ function restoreSettings() {
 // 设置代理配置
 function setProxyConfig(proxyPort) {
   try {
+    watchResource('codex', getConfigPath());
     // 先备份（config.toml 不存在时跳过备份）
     if (configExists()) {
       backupSettings();
     }
 
     // 读取当前配置（不存在时使用空配置）
-    let config;
-    try {
-      config = readConfig();
-    } catch (err) {
-      config = {};
-    }
+    const config = configExists() ? readConfig() : {};
 
     // 设置 model_provider 为 proxy
     config.model_provider = 'cc-proxy';
@@ -273,30 +274,19 @@ function setProxyConfig(proxyPort) {
     // 写入配置
     writeConfig(config);
 
-    // Windows: 注册表写入后当前进程和已打开的终端不会自动刷新环境变量
-    // 直接设置 process.env 确保从本进程派生的 Codex CLI 能读到 CC_PROXY_KEY
-    process.env.CC_PROXY_KEY = 'PROXY_KEY';
-
-    const envSync = trySyncCodexUserEnvironment({
-      CC_PROXY_KEY: 'PROXY_KEY'
-    }, {
-      replace: false
+    const result = { success: true, port: proxyPort };
+    stageProxyEnvironment({ CC_PROXY_KEY: 'PROXY_KEY' }, { replace: false }, envSync => {
+      process.env.CC_PROXY_KEY = 'PROXY_KEY';
+      const env = envSync.result;
+      Object.assign(result, {
+        envInjected: envSync.success,
+        isFirstTime: env?.isFirstTime || false,
+        shellConfigPath: env?.shellConfigPath || null,
+        sourceCommand: env?.sourceCommand || null,
+        reloadRequired: env?.reloadRequired || false
+      });
+      if (envSync.warning) result.envSyncWarning = envSync.warning;
     });
-    const envResult = envSync.result;
-
-    console.log(`Codex settings updated to use proxy on port ${proxyPort}`);
-    const result = {
-      success: true,
-      port: proxyPort,
-      envInjected: envSync.success,
-      isFirstTime: envResult?.isFirstTime || false,
-      shellConfigPath: envResult?.shellConfigPath || null,
-      sourceCommand: envResult?.sourceCommand || null,
-      reloadRequired: envResult?.reloadRequired || false
-    };
-    if (envSync.warning) {
-      result.envSyncWarning = envSync.warning;
-    }
     return result;
   } catch (err) {
     throw new Error('Failed to set proxy config: ' + err.message);
@@ -365,10 +355,10 @@ module.exports = {
   writeConfig,
   readAuth,
   writeAuth,
-  backupSettings,
-  restoreSettings,
+  backupSettings: recorded('backup', backupSettings),
+  restoreSettings: recorded('legacy-restore', restoreSettings),
   deleteBackup,
-  setProxyConfig,
+  ...proxyOperations(setProxyConfig),
   isProxyConfig,
   getCurrentProxyPort,
   _test: {

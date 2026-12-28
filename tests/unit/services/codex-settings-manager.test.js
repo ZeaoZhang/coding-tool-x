@@ -41,6 +41,8 @@ beforeEach(() => {
     filename: PATHS_PATH,
     loaded: true,
     exports: {
+      HOME_DIR: testDir,
+      PATHS: { storage: path.join(testDir, 'storage'), config: path.join(testDir, 'config') },
       NATIVE_PATHS: {
         codex: {
           config: configPath,
@@ -51,11 +53,12 @@ beforeEach(() => {
       }
     }
   };
+  const { getPosixEnvironmentResources } = require(ENV_MANAGER_PATH);
   require.cache[ENV_MANAGER_PATH] = {
     id: ENV_MANAGER_PATH,
     filename: ENV_MANAGER_PATH,
     loaded: true,
-    exports: { syncCodexUserEnvironment }
+    exports: { getPosixEnvironmentResources, syncCodexUserEnvironment }
   };
 
   manager = require('../../../src/platforms/drivers/codex/native-config-implementation');
@@ -127,10 +130,10 @@ describe('codex-settings-manager backup and restore', () => {
     expect(manager.readAuth()).toEqual({ accessToken: 'original-token' });
     expect(fs.existsSync(configBackupPath)).toBe(false);
     expect(fs.existsSync(authBackupPath)).toBe(false);
-    expect(syncCodexUserEnvironment).toHaveBeenCalledWith({}, {
+    expect(syncCodexUserEnvironment).toHaveBeenCalledWith({}, expect.objectContaining({
       replace: false,
       removeKeys: ['CC_PROXY_KEY']
-    });
+    }));
   });
 });
 
@@ -173,9 +176,9 @@ describe('codex-settings-manager proxy config', () => {
     });
     expect(syncCodexUserEnvironment).toHaveBeenCalledWith({
       CC_PROXY_KEY: 'PROXY_KEY'
-    }, {
+    }, expect.objectContaining({
       replace: false
-    });
+    }));
   });
 
   test('detects proxy mode and extracts the current proxy port', () => {

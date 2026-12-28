@@ -63,6 +63,8 @@ describe('ControlManifestStore', () => {
   });
 
   test('uses the canonical project path only for project manifests', async () => {
+    expect(store.read({ scope: 'project', projectPath })).toEqual(DEFAULT_CONTROL_MANIFEST);
+    expect(fs.existsSync(path.join(projectPath, '.ctx-control.json'))).toBe(false);
     await store.write({ scope: 'project', projectPath }, { version: 1, skills: {}, mcp: {} });
     expect(fs.existsSync(path.join(projectPath, '.ctx-control.json'))).toBe(true);
     expect(fs.existsSync(userPath)).toBe(false);

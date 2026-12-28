@@ -67,7 +67,7 @@
     }
   },
   "promptFile": null,
-  "promptLabel": "OMP command templates",
+  "promptLabel": "OMP",
   "api": {
     "prefix": "omp",
     "routes": [
@@ -443,6 +443,7 @@
     "projectConfig": "legacy:omp",
     "api": "legacy:omp",
     "resourceSync": "legacy:omp",
-    "mcp": "legacy:omp"
+    "mcp": "legacy:omp",
+    "prompts": "legacy:omp"
   }
 }

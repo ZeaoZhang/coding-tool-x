@@ -27,6 +27,7 @@ beforeEach(() => {
     filename: PATHS_PATH,
     loaded: true,
     exports: {
+      PATHS: { storage: path.join(testDir, 'storage') },
       NATIVE_PATHS: {
         opencode: {
           config: configDir

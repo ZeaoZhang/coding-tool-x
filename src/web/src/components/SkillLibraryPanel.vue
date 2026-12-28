@@ -1,185 +1,206 @@
 <template>
-  <div class="skills-panel asset-panel skill-library-panel" :class="{ 'in-drawer': inDrawer }">
-    <!-- 独立模式头部 -->
-    <div class="asset-panel-header" v-if="!inDrawer">
-      <div class="asset-title-group">
-        <n-button v-if="!hideBack" text @click="$emit('back')" class="back-btn">
-          <template #icon><n-icon><ArrowBackOutline /></n-icon></template>
-        </n-button>
-        <div class="asset-heading">
-          <div class="asset-title-row">
-            <span class="asset-title">技能库</span>
-            <span class="asset-platform-pill">统一管理</span>
+  <div class="skill-library-panel" :class="{ 'in-drawer': inDrawer }">
+    <header v-if="!inDrawer" class="library-header">
+      <n-button v-if="!hideBack" quaternary aria-label="返回" @click="$emit('back')">
+        <template #icon><n-icon aria-hidden="true"><ArrowBackOutline /></n-icon></template>
+      </n-button>
+      <h1>技能库</h1>
+    </header>
+    <nav class="library-nav" aria-label="技能库视图">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        type="button"
+        :aria-pressed="page === tab.id"
+        @click="switchPage(tab.id)"
+      >{{ tab.label }}</button>
+    </nav>
+    <div v-if="page !== 'history'" class="library-tools">
+      <div class="library-actions">
+        <span v-if="!platforms.length && !loading && !libraryError" class="library-note">暂无可用 CLI 平台</span>
+        <div class="library-action-buttons">
+          <template v-if="page === 'local'">
+            <n-dropdown trigger="click" :options="platformOptions" @select="createPlatform = $event; showCreateModal = true">
+              <n-button type="primary" :disabled="!platforms.length">
+                <template #icon><n-icon aria-hidden="true"><AddOutline /></n-icon></template>创建
+              </n-button>
+            </n-dropdown>
+            <n-button v-if="platformKeySet.has('claude')" :loading="importing" @click="handleImport">
+              <template #icon><n-icon aria-hidden="true"><CloudDownloadOutline /></n-icon></template>导入
+            </n-button>
+            <n-button v-if="showOmpSettings" aria-label="OMP 技能设置" @click="openOmpSettings">
+              <template #icon><n-icon aria-hidden="true"><SettingsOutline /></n-icon></template>设置
+            </n-button>
+            <n-button :loading="migrationBusy" :disabled="loading || !!libraryError" @click="openMigrationPreview">
+              <template #icon><n-icon aria-hidden="true"><ScanOutline /></n-icon></template>
+              扫描新安装的技能
+            </n-button>
+          </template>
+          <template v-else>
+            <n-dropdown trigger="click" :options="platformOptions" @select="openRepoManager">
+              <n-button type="primary" :disabled="!platforms.length">
+                <template #icon><n-icon aria-hidden="true"><GitBranchOutline /></n-icon></template>管理仓库源
+              </n-button>
+            </n-dropdown>
+            <n-dropdown trigger="click" :options="platformOptions" @select="refreshPlatformSkills">
+              <n-button :loading="refreshing" :disabled="!platforms.length || refreshing">
+                <template #icon><n-icon aria-hidden="true"><RefreshOutline /></n-icon></template>刷新远端
+              </n-button>
+            </n-dropdown>
+          </template>
+        </div>
+      </div>
+      <div v-if="page === 'local'" class="library-filters">
+        <n-input
+          ref="searchInput"
+          v-model:value="searchQuery"
+          placeholder="搜索技能名称、描述或目录"
+          :input-props="{ 'aria-label': '搜索技能' }"
+          clearable
+          class="library-search"
+        >
+          <template #prefix><n-icon aria-hidden="true"><SearchOutline /></n-icon></template>
+        </n-input>
+        <select v-model="sourceFilter" class="resource-select" aria-label="技能来源">
+          <option value="all">全部来源</option>
+          <option value="shared">中心库</option>
+          <option v-for="item in platforms" :key="item.key" :value="item.key">{{ platformLabel(item.key) }}</option>
+        </select>
+        <select v-model="filterStatus" class="resource-select" aria-label="分发状态">
+          <option value="all">全部状态</option>
+          <option value="distributed">已分发</option>
+          <option value="undistributed">未分发</option>
+        </select>
+      </div>
+    </div>
+    <section v-if="page === 'history'" class="library-content" aria-label="迁移记录">
+      <p v-if="historyLoading" class="library-state" role="status">正在读取迁移记录…</p>
+      <div v-else-if="historyError" class="library-state" role="alert">
+        <span>{{ historyError }}</span>
+        <n-button size="small" @click="loadHistory">重试</n-button>
+      </div>
+      <p v-else-if="!records.length" class="library-state">暂无迁移记录</p>
+      <ul v-if="records.length" class="resource-list" role="list">
+        <li v-for="record in records" :key="record.id" class="history-row">
+          <strong>{{ formatDate(record.createdAt) }} · {{ recordLabels[record.status] || record.status }}</strong>
+          <div v-for="group in record.groups" :key="group.name">
+            {{ group.name }}<code v-for="path in group.paths" :key="path">{{ path }}</code>
           </div>
-          <div class="asset-subtitle">一处维护技能，按 CLI 平台分发</div>
+          <div v-if="record.backupPaths?.length && !['restored', 'rolled_back'].includes(record.status)">
+            备份位置<code v-for="path in record.backupPaths" :key="path">{{ path }}</code>
+          </div>
+          <n-button v-if="record.status === 'applied'" size="small" @click="restoreRecord = record; restoreError = ''">恢复原件</n-button>
+        </li>
+      </ul>
+    </section>
+    <section v-else class="library-content" :aria-label="page === 'local' ? '本地技能' : '仓库与更新'">
+      <details v-if="page === 'local' && library.scanPaths" class="scan-paths">
+        <summary>扫描路径</summary>
+        <dl>
+          <template v-for="(path, key) in library.scanPaths" :key="key">
+            <dt>{{ key === 'shared' ? '中心库' : platformLabel(key) }}</dt>
+            <dd><code>{{ path }}</code></dd>
+          </template>
+        </dl>
+      </details>
+      <div v-if="page === 'repos' && (refreshing || refreshStatusText || failedSources.length)" class="report">
+        <p role="status">
+          {{ platformLabel(refreshPlatform) }} · {{ refreshStatusText || '正在刷新远端…' }}
+          <span v-if="refreshTask?.fetchedSkills !== undefined"> · 已处理 {{ refreshTask.fetchedSkills }} 个技能</span>
+        </p>
+        <div v-for="repo in failedSources" :key="repo.repoId" class="report-line">
+          <span>{{ repo.repoId }} · {{ repo.error || '刷新失败' }}</span>
+          <n-button size="small" :disabled="refreshing" @click="handleRefresh(repo.repoId)">仅重试此源</n-button>
         </div>
       </div>
-      <div class="asset-action-row">
-        <n-button text :focusable="false" :disabled="!supportsOperationPlatform" @click="showCreateModal = true" class="action-btn">
-          <template #icon><n-icon><AddOutline /></n-icon></template>
-          创建
-        </n-button>
-        <n-button text :focusable="false" :disabled="!supportsOperationPlatform" @click="showRepoManager = true" class="action-btn">
-          <template #icon><n-icon><GitBranchOutline /></n-icon></template>
-          仓库
-        </n-button>
-        <n-button text :focusable="false" @click="handleImport" :loading="importing" :disabled="operationPlatform !== 'claude'" class="action-btn">
-          <template #icon><n-icon><CloudDownloadOutline /></n-icon></template>
-          导入
-        </n-button>
-        <n-button v-if="showOmpSettings" text aria-label="OMP 技能设置" @click="openOmpSettings" class="action-btn">
-          <template #icon><n-icon><SettingsOutline /></n-icon></template>
-          设置
-        </n-button>
-        <n-button text :focusable="false" @click="handleRefresh" :loading="refreshing || loading" :disabled="!supportsOperationPlatform" class="action-btn">
-          <template #icon><n-icon><RefreshOutline /></n-icon></template>
-          刷新远端
-        </n-button>
-      </div>
-    </div>
-
-    <!-- 抽屉模式头部 -->
-    <div class="asset-drawer-toolbar" v-if="inDrawer">
-      <div class="asset-action-row">
-        <n-button text :focusable="false" :disabled="!supportsOperationPlatform" @click="showCreateModal = true" class="action-btn">
-          <template #icon><n-icon><AddOutline /></n-icon></template>
-          创建
-        </n-button>
-        <n-button text :focusable="false" :disabled="!supportsOperationPlatform" @click="showRepoManager = true" class="action-btn">
-          <template #icon><n-icon><GitBranchOutline /></n-icon></template>
-          仓库
-        </n-button>
-        <n-button text :focusable="false" @click="handleImport" :loading="importing" :disabled="operationPlatform !== 'claude'" class="action-btn">
-          <template #icon><n-icon><CloudDownloadOutline /></n-icon></template>
-          导入
-        </n-button>
-        <n-button v-if="showOmpSettings" text aria-label="OMP 技能设置" @click="openOmpSettings" class="action-btn">
-          <template #icon><n-icon><SettingsOutline /></n-icon></template>
-          设置
-        </n-button>
-        <n-button text :focusable="false" @click="handleRefresh" :loading="refreshing || loading" :disabled="!supportsOperationPlatform" class="action-btn">
-          <template #icon><n-icon><RefreshOutline /></n-icon></template>
-          刷新远端
-        </n-button>
-      </div>
-    </div>
-
-    <!-- 统计栏 -->
-    <div class="asset-summary">
-      <span class="asset-summary-item">
-        <span class="asset-summary-label">技能</span>
-        <span class="asset-summary-value">{{ skills.length }}</span>
-      </span>
-      <span class="asset-summary-item">
-        <span class="asset-summary-label">已分发</span>
-        <span class="asset-summary-value">{{ distributedCount }}</span>
-      </span>
-      <n-button v-if="library.management?.enabled === false" text size="small" @click="showMigration = true">
-        设置统一管理
-      </n-button>
-      <n-button v-else-if="library.management?.enabled" text size="small" @click="openMigrationPreview">
-        扫描新安装的技能
-      </n-button>
-      <n-select
-        v-if="platforms.length > 1"
-        v-model:value="operationPlatform"
-        :options="operationPlatformOptions"
-        size="tiny"
-        class="operation-platform-select"
-        aria-label="操作平台"
-      />
-    </div>
-
-    <!-- 搜索筛选 -->
-    <div class="asset-filter-bar">
-      <n-input v-model:value="searchQuery" placeholder="搜索技能名称、描述或目录" clearable size="small" class="asset-search">
-        <template #prefix><n-icon><SearchOutline /></n-icon></template>
-      </n-input>
-      <n-select v-model:value="filterStatus" :options="filterOptions" size="small" class="asset-filter" />
-    </div>
-
-    <!-- 内容区域 -->
-    <div class="asset-panel-content">
-      <n-spin :show="loading">
-        <div v-if="libraryError" class="asset-empty" role="alert">
-          <span>{{ libraryError }}</span>
-          <n-button size="small" :loading="loading" @click="loadLibrary()">重新加载</n-button>
+      <div v-if="page === 'local' && migrationReport" class="report">
+        <div role="status">
+          {{ migrationReport.text }}
+          <code v-for="path in migrationReport.backupPaths" :key="path">备份：{{ path }}</code>
+          <div v-for="item in migrationReport.skipped" :key="item.path">{{ item.reason }} · {{ item.path }}</div>
         </div>
-        <div v-if="filteredSkills.length === 0 && !loading && !libraryError" class="asset-empty">
+        <n-button size="small" quaternary @click="migrationReport = null">收起</n-button>
+      </div>
+      <div v-for="warning in library.warnings" :key="warning" class="report" role="alert">{{ warning }}</div>
+      <div v-if="libraryError" class="library-state" role="alert">
+        <span>{{ libraryError }}</span>
+        <n-button size="small" :loading="loading" @click="loadLibrary()">重新加载</n-button>
+      </div>
+      <n-spin :show="loading" :class="{ 'is-loading': loading }">
+        <template #description><span role="status">正在加载技能库…</span></template>
+        <div v-if="!loading && !filteredSkills.length && !libraryError" class="library-state" role="status">
           <n-empty :description="emptyText">
-            <template #icon><n-icon size="48" color="var(--text-quaternary)"><ExtensionPuzzleOutline /></n-icon></template>
+            <template #icon><n-icon size="24" aria-hidden="true"><ExtensionPuzzleOutline /></n-icon></template>
             <template #extra>
-              <n-button v-if="supportsOperationPlatform && skills.length === 0" size="small" @click="showRepoManager = true">配置仓库源</n-button>
+              <n-button v-if="page === 'local' && hasFilters" size="small" @click="resetFilters">清除筛选</n-button>
+              <n-button v-else-if="page === 'local' && platforms.length" size="small" @click="switchPage('repos')">配置仓库源</n-button>
             </template>
           </n-empty>
         </div>
-        <div v-else class="asset-list">
-          <div
-            v-for="skill in filteredSkills"
-            :key="skill.controlKey || `${skill.platform}:${skill.directory}`"
-            class="asset-card skill-library-card"
-            :class="{ 'is-enabled': isDistributed(skill) }"
-          >
-            <div class="asset-card-main skill-library-main">
-              <div class="asset-card-top">
-                <div class="asset-card-title-stack">
-                  <div class="asset-card-title-row">
-                    <span class="asset-status-dot" :class="{ active: isDistributed(skill) }"></span>
-                    <n-button text class="asset-name skill-detail-trigger" @click="openDetail(skill)">
-                      {{ skill.name || skill.directory }}
-                    </n-button>
+        <template v-if="filteredSkills.length">
+          <p class="results-label" role="status">
+            {{ page === 'repos' ? `待更新技能 · ${filteredSkills.length}` : `${filteredSkills.length} 个技能` }}
+          </p>
+          <ul :key="page" class="resource-list" role="list">
+            <li
+              v-for="skill in filteredSkills"
+              :key="skill.controlKey || `${skill.platform}:${skill.directory}`"
+              class="skill-row"
+            >
+              <div class="skill-identity">
+                <span class="skill-glyph" :class="{ 'is-distributed': isDistributed(skill) }" aria-hidden="true">
+                  <n-icon size="18"><ExtensionPuzzleOutline /></n-icon>
+                </span>
+                <div class="skill-info">
+                  <button class="skill-detail-trigger" type="button" @click="openDetail(skill)">{{ skill.name || skill.directory }}</button>
+                  <p v-if="skill.description" class="skill-description">{{ skill.description }}</p>
+                  <div class="skill-meta">
+                    <code v-if="skill.directory && skill.directory !== (skill.name || skill.directory)">{{ skill.directory }}</code>
+                    <span>{{ skill.shared ? '中心库' : sourceLabel(skill) }}</span>
+                    <span v-if="skill.shared">来源：{{ platformLabel(skill.platform) }}</span>
+                    <span v-if="skill.revision">版本 {{ String(skill.revision).slice(0, 12) }}</span>
+                    <span v-else-if="skill.updatedAt">{{ formatDate(skill.updatedAt) }}</span>
+                    <span v-if="skill.targets?.[skill.platform]?.status === 'native'">原生受保护</span>
+                    <span v-if="hasStatus(skill, 'stale')">需更新</span>
+                    <span v-if="hasStatus(skill, 'conflict')">占用冲突</span>
                   </div>
                 </div>
               </div>
-              <div class="asset-description" v-if="skill.description">{{ truncate(skill.description, 120) }}</div>
-              <div class="asset-meta">
-                <span class="asset-meta-item mono">{{ skill.directory }}</span>
-              </div>
-            </div>
-            <div v-if="distributionPlatforms(skill).length" class="library-targets" aria-label="CLI 分发开关">
-              <div v-for="platform in distributionPlatforms(skill)" :key="platform.key" class="library-target">
-                <label class="library-target-control" :title="targetLabel(skill, platform.key)">
-                  <n-switch
+              <div v-if="distributionPlatforms(skill).length" class="library-targets"
+                role="group" :aria-label="`${skill.name || skill.directory} 的 CLI 分发开关`">
+                <div v-for="platform in distributionPlatforms(skill)" :key="platform.key" class="library-target">
+                  <label class="library-target-control">
+                    <span>{{ targetLabel(skill, platform.key) }}</span>
+                    <n-switch
+                      size="small"
+                      :value="targetOf(skill, platform.key)?.enabled === true"
+                      :loading="isToggling(skill, platform.key)"
+                      :disabled="isTargetDisabled(skill, platform.key)"
+                      :aria-label="`${skill.name || skill.directory} 分发到 ${targetLabel(skill, platform.key)}`"
+                      @update:value="value => handleDistributionToggle(skill, platform.key, value)"
+                    />
+                  </label>
+                  <n-button
+                    v-if="targetOf(skill, platform.key)?.status === 'stale'"
                     size="small"
-                    :value="targetOf(skill, platform.key)?.enabled === true"
-                    :loading="isToggling(skill, platform.key)"
-                    :disabled="isTargetDisabled(skill, platform.key)"
-                    :aria-label="`${skill.name || skill.directory} 分发到 ${targetLabel(skill, platform.key)}`"
-                    @update:value="value => handleDistributionToggle(skill, platform.key, value)"
-                  />
-                  <span class="library-target-label">{{ platformLabel(platform.key) }}</span>
-                </label>
-                <n-button
-                  v-if="targetOf(skill, platform.key)?.status === 'stale'"
-                  text
-                  size="tiny"
-                  :disabled="isToggling(skill, platform.key)"
-                  :aria-label="`更新 ${platformLabel(platform.key)} 使用的 Skill`"
-                  @click="handleDistributionToggle(skill, platform.key, true)"
-                >更新</n-button>
+                    text
+                    :disabled="isToggling(skill, platform.key)"
+                    :aria-label="`更新 ${platformLabel(platform.key)} 使用的 ${skill.name || skill.directory}`"
+                    @click="openUpdate(skill, platform.key)"
+                  >更新</n-button>
+                </div>
               </div>
-            </div>
-          </div>
-        </div>
+            </li>
+          </ul>
+        </template>
       </n-spin>
-    </div>
-
-    <!-- 底部提示 -->
-    <div class="asset-footer">
-      <n-icon size="14" class="asset-info-icon"><InformationCircleOutline /></n-icon>
-      <span>分发开关会直接写入对应 CLI 的技能目录；远端仓库刷新只在手动点击后执行</span>
-    </div>
-    <div v-if="refreshStatusText" class="asset-refresh-status">
-      刷新任务：{{ refreshStatusText }}
-      <span v-if="refreshTask?.fetchedSkills !== undefined"> · 已处理 {{ refreshTask.fetchedSkills }} 个 Skill</span>
-      <span v-if="refreshTask?.failedRepos?.length"> · 失败仓库 {{ refreshTask.failedRepos.length }}</span>
-    </div>
+    </section>
 
     <!-- 弹窗组件 -->
-    <SkillRepoManager v-model:visible="showRepoManager" :platform="operationPlatform" @updated="loadLibrary" />
+    <SkillRepoManager v-model:visible="showRepoManager" :platform="repoPlatform" @updated="loadLibrary" />
     <SkillCreateModal
       v-model:visible="showCreateModal"
-      :platform="operationPlatform"
+      :platform="createPlatform"
       @created="loadLibrary"
     />
     <SkillDetailDrawer
@@ -192,34 +213,80 @@
     <n-modal
       :show="showMigration"
       preset="card"
-      title="统一管理 Skills"
+      title="用户级技能迁移预览"
       class="skill-migration-modal"
       :closable="!migrationBusy"
       :mask-closable="false"
       :close-on-esc="!migrationBusy"
       @update:show="closeMigration"
     >
-      <p v-if="!migrationPlan">扫描各 CLI 的用户技能，将集中版本存入 ctx 数据目录。各 CLI 通过原路径的软链接读取，原版本会保留备份。</p>
+      <p v-if="!migrationPlan && migrationBusy" role="status">正在扫描本地目录…</p>
       <n-alert v-if="migrationError" type="error" role="alert">{{ migrationError }}</n-alert>
-      <p v-if="migrationPlan?.conflicts.length">这些技能存在同名版本。为每个技能选择一个版本，原有 CLI 链接都会指向所选版本。</p>
-      <div v-if="migrationPlan?.conflicts.length" class="migration-conflicts">
-        <fieldset v-for="conflict in migrationPlan.conflicts" :key="conflict.id" class="migration-conflict">
-          <legend>{{ conflict.name }}</legend>
-          <n-radio-group v-model:value="migrationSelections[conflict.id]" :name="conflict.id">
-            <n-radio v-for="candidate in conflict.candidates" :key="candidate.id" :value="candidate.id">
-              {{ candidate.label }}
-              <span class="migration-path" :title="candidate.path">{{ candidate.path }}</span>
-            </n-radio>
-          </n-radio-group>
-        </fieldset>
-      </div>
+      <template v-if="migrationPlan">
+        <p>新增 {{ migrationSummary.added }} · 无需变更 {{ migrationSummary.unchanged }} · 冲突 {{ migrationSummary.conflicts }} · 跳过 {{ migrationSummary.skipped }}</p>
+        <p>已选 {{ selectedGroupIds.length }} 组。确认后备份原件，中心库保存所选版本，原路径改为链接。取消勾选可跳过整组。</p>
+        <div class="migration-conflicts">
+          <fieldset v-for="group in migrationGroups" :key="group.id" class="migration-conflict" :disabled="migrationBusy">
+            <legend><label><input v-model="selectedGroupIds" type="checkbox" :value="group.id" />
+              {{ group.name }} · {{ group.status === 'conflict' ? '版本冲突' : '新增' }}</label></legend>
+            <div v-for="location in group.locations" :key="location.path" class="migration-path">{{ platformLabel(location.platform) }} · {{ location.path }}</div>
+            <div v-if="group.target" class="migration-path">中心库：{{ group.target }}</div>
+            <div v-for="file in group.linkedPaths" :key="file" class="migration-path">现有链接：{{ file }}</div>
+            <div v-for="file in group.backupPaths" :key="file" class="migration-path">备份：{{ file }}</div>
+            <div v-if="group.differentFiles?.length" class="migration-path">差异文件：{{ group.differentFiles.join('、') }}</div>
+            <div v-if="group.status === 'conflict'" class="versions">
+              <div v-for="candidate in group.candidates" :key="candidate.id">
+                <label>
+                  <input v-model="migrationSelections[group.id]" type="radio" :name="group.id" :value="candidate.id" :disabled="!selectedGroupIds.includes(group.id)" />
+                  {{ candidate.label }}<span class="migration-path">{{ candidate.path }}</span>
+                </label>
+                <pre v-if="candidate.content">{{ candidate.content }}</pre>
+              </div>
+            </div>
+          </fieldset>
+          <div v-for="item in migrationPlan.unchanged" :key="item.path">无需变更 · {{ item.name }} · {{ item.path }}</div>
+          <div v-for="item in migrationPlan.skipped" :key="item.path">{{ item.reason }} · {{ item.path }}</div>
+        </div>
+      </template>
       <template #footer>
         <n-space justify="end">
           <n-button :disabled="migrationBusy" @click="closeMigration">稍后</n-button>
           <n-button v-if="migrationPlan" type="primary" :loading="migrationBusy" :disabled="!migrationReady" @click="submitMigration">
             确认迁移
           </n-button>
-          <n-button v-else type="primary" :loading="migrationBusy" @click="openMigrationPreview">检查并统一管理</n-button>
+          <n-button v-else-if="migrationError" @click="openMigrationPreview">重新扫描</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+    <n-modal :show="!!restoreRecord" preset="card" class="skill-migration-modal" title="恢复迁移前的版本"
+      :closable="!restoring" :mask-closable="false" :close-on-esc="!restoring" @update:show="restoreRecord = null">
+      <p>仅还原此记录的原件及中心库版本。链接、内容或备份已变化时，将保留当前版本并停止恢复。</p>
+      <div v-for="group in restoreRecord?.groups" :key="group.name">
+        {{ group.name }}<code v-for="path in group.paths" :key="path">{{ path }}</code>
+      </div>
+      <p v-if="restoreError" role="alert">{{ restoreError }}</p>
+      <template #footer>
+        <n-space justify="end">
+          <n-button :disabled="restoring" @click="restoreRecord = null">取消</n-button>
+          <n-button type="primary" :loading="restoring" @click="restore">确认恢复</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+    <n-modal :show="!!updatePlan" preset="card" class="skill-migration-modal" title="更新目标版本"
+      :closable="!updating" :mask-closable="false" :close-on-esc="!updating" @update:show="updatePlan = null">
+      <template v-if="updatePlan">
+        <p>仅更新 {{ platformLabel(updatePlan.platform) }} · {{ updatePlan.skill.name }}，其他目标保持不变。</p>
+        <code>{{ updatePlan.path }}</code>
+        <div v-for="item in updatePlan.changes" :key="item.file">{{ item.type }} · {{ item.file }}</div>
+        <div class="versions">
+          <div>当前 SKILL.md<pre>{{ updatePlan.before }}</pre></div>
+          <div>新版 SKILL.md<pre>{{ updatePlan.after }}</pre></div>
+        </div>
+      </template>
+      <template #footer>
+        <n-space justify="end">
+          <n-button :disabled="updating" @click="updatePlan = null">取消</n-button>
+          <n-button type="primary" :loading="updating" @click="confirmUpdate">确认更新</n-button>
         </n-space>
       </template>
     </n-modal>
@@ -228,15 +295,15 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { NAlert, NButton, NIcon, NInput, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NEmpty, NSwitch, useMessage } from 'naive-ui'
+import { NAlert, NButton, NDropdown, NIcon, NInput, NModal, NSpace, NSpin, NEmpty, NSwitch, useMessage } from 'naive-ui'
 import {
   ArrowBackOutline,
   AddOutline,
   GitBranchOutline,
   RefreshOutline,
   SearchOutline,
+  ScanOutline,
   ExtensionPuzzleOutline,
-  InformationCircleOutline,
   CloudDownloadOutline,
   SettingsOutline
 } from '@vicons/ionicons5'
@@ -245,6 +312,9 @@ import {
   setSkillDistribution,
   previewSkillMigration,
   applySkillMigration,
+  getSkillMigrations,
+  restoreSkillMigration,
+  previewSkillUpdate,
   refreshSkills,
   getSkillRefreshTask
 } from '../api/skills'
@@ -269,9 +339,28 @@ const message = useMessage()
 const loading = ref(false)
 const libraryError = ref('')
 const library = ref({ platforms: [], skills: [] })
+const searchInput = ref(null)
 const searchQuery = ref('')
 const filterStatus = ref('all')
-const operationPlatform = ref(String(props.platform || '').trim().toLowerCase() || 'claude')
+const sourceFilter = ref('all')
+const page = ref('local')
+const tabs = [{ id: 'local', label: '本地技能' }, { id: 'repos', label: '仓库与更新' }, { id: 'history', label: '迁移记录' }]
+const records = ref([])
+const historyLoading = ref(false)
+const historyError = ref('')
+const restoreError = ref('')
+const restoreRecord = ref(null)
+const restoring = ref(false)
+const recordLabels = {
+  applied: '已迁移', restored: '已恢复', rolled_back: '已撤回',
+  applying: '迁移未完成，请检查备份', restoring: '恢复未完成，请检查备份', needs_recovery: '需手动恢复'
+}
+const updatePlan = ref(null)
+const updating = ref(false)
+const failedSources = ref([])
+const createPlatform = ref('')
+const repoPlatform = ref('')
+const refreshPlatform = ref('')
 const showRepoManager = ref(false)
 const showCreateModal = ref(false)
 const showDetailDrawer = ref(false)
@@ -285,8 +374,17 @@ const migrationBusy = ref(false)
 const migrationPlan = ref(null)
 const migrationSelections = ref({})
 const migrationError = ref('')
-let promptedThisOpening = false
-const migrationReady = computed(() => migrationPlan.value?.conflicts.every(conflict => migrationSelections.value[conflict.id]))
+const migrationReport = ref(null)
+const selectedGroupIds = ref([])
+const migrationGroups = computed(() => migrationPlan.value?.groups ??
+  (migrationPlan.value?.conflicts || []).map(group => ({ ...group, status: 'conflict' })))
+const migrationSummary = computed(() => migrationPlan.value?.summary || {
+  added: migrationGroups.value.filter(group => group.status !== 'conflict').length,
+  conflicts: migrationPlan.value?.conflicts?.length || 0,
+  skipped: migrationPlan.value?.skipped?.length || 0, unchanged: migrationPlan.value?.unchanged?.length || 0
+})
+const migrationReady = computed(() => selectedGroupIds.value.length > 0 && migrationGroups.value.every(group =>
+  !selectedGroupIds.value.includes(group.id) || group.status !== 'conflict' || migrationSelections.value[group.id]))
 const refreshing = ref(false)
 const refreshTask = ref(null)
 const importing = ref(false)
@@ -298,22 +396,11 @@ const platforms = computed(() => byCapability('skills').filter(platform => (
 )))
 const skills = computed(() => (Array.isArray(library.value.skills) ? library.value.skills : []))
 const platformKeySet = computed(() => new Set(platforms.value.map(platform => platform.key)))
-const supportsOperationPlatform = computed(() => platformKeySet.value.has(operationPlatform.value))
+const platformOptions = computed(() => platforms.value.map(({ key, label }) => ({ key, label: label || key })))
 
-const operationPlatformOptions = computed(() => platforms.value.map(platform => ({
-  label: platform.label || platform.key,
-  value: platform.key
-})))
+const hasFilters = computed(() => !!searchQuery.value.trim() || sourceFilter.value !== 'all' || filterStatus.value !== 'all')
 
-const showOmpSettings = computed(() => supportsOperationPlatform.value && operationPlatform.value === 'omp')
-
-const filterOptions = [
-  { label: '全部', value: 'all' },
-  { label: '已分发', value: 'distributed' },
-  { label: '未分发', value: 'undistributed' }
-]
-
-const distributedCount = computed(() => skills.value.filter(isDistributed).length)
+const showOmpSettings = computed(() => platformKeySet.value.has('omp'))
 
 const refreshStatusText = computed(() => {
   const status = refreshTask.value?.status || refreshTask.value?.state
@@ -331,10 +418,14 @@ const refreshStatusText = computed(() => {
 
 const filteredSkills = computed(() => {
   let result = skills.value
+  if (page.value === 'repos') return result.filter(skill => hasStatus(skill, 'stale'))
+  if (sourceFilter.value === 'shared') result = result.filter(skill => skill.shared)
+  else if (sourceFilter.value !== 'all') result = result.filter(skill =>
+    !skill.shared && (skill.sourcePlatforms || [skill.platform]).includes(sourceFilter.value))
   if (filterStatus.value === 'distributed') result = result.filter(isDistributed)
   else if (filterStatus.value === 'undistributed') result = result.filter(skill => !isDistributed(skill))
-  if (searchQuery.value.trim()) {
-    const query = searchQuery.value.toLowerCase()
+  const query = searchQuery.value.trim().toLowerCase()
+  if (query) {
     result = result.filter(skill => (
       skill.name?.toLowerCase().includes(query)
       || skill.description?.toLowerCase().includes(query)
@@ -345,11 +436,16 @@ const filteredSkills = computed(() => {
 })
 
 const emptyText = computed(() => {
-  if (searchQuery.value) return '没有匹配的技能'
-  if (filterStatus.value === 'distributed') return '暂无已分发的技能'
-  if (filterStatus.value === 'undistributed') return '暂无未分发的技能'
-  return '技能库为空，请配置仓库源或创建技能'
+  if (page.value === 'repos') return '没有待更新的分发目标'
+  return hasFilters.value ? '没有匹配的技能' : '暂无技能'
 })
+
+function resetFilters() {
+  searchQuery.value = ''
+  sourceFilter.value = 'all'
+  filterStatus.value = 'all'
+  searchInput.value?.focus()
+}
 
 function platformLabel(key) {
   return platforms.value.find(platform => platform.key === key)?.label || key
@@ -360,11 +456,26 @@ function targetOf(skill, platform) {
 }
 
 function isDistributed(skill) {
-  return Object.values(skill?.targets || {}).some(target => target?.enabled === true)
+  return distributionPlatforms(skill).some(({ key }) => {
+    const target = skill.targets[key]
+    return target.enabled && !['native', 'unsupported'].includes(target.status)
+  })
 }
 
 function distributionPlatforms(skill) {
-  return platforms.value.filter(platform => targetOf(skill, platform.key)).slice(0, 4)
+  return platforms.value.filter(platform => targetOf(skill, platform.key))
+}
+
+function hasStatus(skill, status) {
+  return distributionPlatforms(skill).some(({ key }) => skill.targets[key].status === status)
+}
+
+function sourceLabel(skill) {
+  return [...(skill.sourcePlatforms || [skill.platform]).map(platformLabel), skill.repoId].filter(Boolean).join(' · ')
+}
+
+function formatDate(date) {
+  return date ? new Date(date).toLocaleString() : ''
 }
 
 function toggleKey(skill, platform) {
@@ -379,11 +490,11 @@ function isTargetDisabled(skill, platform) {
   const status = targetOf(skill, platform)?.status
   // native 目录由平台自身持有，connect/断开必须走原生配置；其余拒绝态也在此拦截，
   // 避免用户操作后必然被后端拒绝。
-  return ['native', 'unsupported', 'conflict', 'error'].includes(status)
+  return skill.protected || skill.readonly || !['enabled', 'disabled', 'stale'].includes(status)
 }
 
 const TARGET_STATUS_LABELS = {
-  native: '原生',
+  native: '原生受保护',
   stale: '需更新',
   unsupported: '不支持',
   conflict: '占用冲突',
@@ -407,18 +518,6 @@ const REFUSAL_STATUS_META = {
   invalid_target: { level: 'error', text: '不支持的平台目标' },
   missing_source: { level: 'error', text: '技能来源缺失，无法分发' }
 }
-
-// 即使响应带 success:true，这些 status 也代表拒绝；status 是权威状态。
-const REFUSAL_STATUSES = new Set([
-  'unsupported',
-  'conflict',
-  'stale',
-  'projection_failed',
-  'not_found',
-  'invalid_request',
-  'invalid_target',
-  'missing_source'
-])
 
 function refusalMessage(result) {
   const status = result?.status
@@ -455,11 +554,9 @@ async function loadLibrary({ notifyError = true, silent = false } = {}) {
     library.value = {
       platforms: Array.isArray(data?.platforms) ? data.platforms : [],
       management: data?.management,
+      scanPaths: data?.scanPaths,
+      warnings: data?.warnings,
       skills: Array.isArray(data?.skills) ? data.skills : []
-    }
-    if (data?.management?.enabled === false && !promptedThisOpening && (!props.inDrawer || props.drawerVisible)) {
-      promptedThisOpening = true
-      showMigration.value = true
     }
     return true
   } catch (error) {
@@ -472,7 +569,29 @@ async function loadLibrary({ notifyError = true, silent = false } = {}) {
   }
 }
 
-async function handleDistributionToggle(skill, platform, enabled) {
+async function openUpdate(skill, platform) {
+  try {
+    const plan = await previewSkillUpdate(skill.controlKey, platform)
+    if (!plan.fingerprint || plan.success === false) throw new Error(plan.message || '无法验证目标版本')
+    updatePlan.value = { ...plan, skill, platform }
+  } catch (error) {
+    message.error(errorText(error, '无法预览更新'))
+  }
+}
+
+async function confirmUpdate() {
+  if (updating.value || !updatePlan.value) return
+  const { skill, platform, fingerprint } = updatePlan.value
+  updating.value = true
+  try {
+    await handleDistributionToggle(skill, platform, true, fingerprint)
+  } finally {
+    updating.value = false
+    updatePlan.value = null
+  }
+}
+
+async function handleDistributionToggle(skill, platform, enabled, fingerprint) {
   const key = toggleKey(skill, platform)
   if (togglingKeys.value[key]) return
   const target = targetOf(skill, platform)
@@ -484,23 +603,15 @@ async function handleDistributionToggle(skill, platform, enabled) {
     message.warning(TARGET_STATUS_LABELS[target.status] || '无法切换该 CLI 的分发状态')
     return
   }
+  if (enabled && target.status === 'stale' && !fingerprint) return openUpdate(skill, platform)
 
   togglingKeys.value[key] = true
   try {
-    const result = await setSkillDistribution(skill.controlKey, platform, enabled)
-    if (result?.success === true && !REFUSAL_STATUSES.has(result.status)) {
-      const nextEnabled = result.status === 'enabled' || result.status === 'native'
-        ? true
-        : result.status === 'disabled' ? false : enabled
-      skill.targets = {
-        ...(skill.targets || {}),
-        [platform]: {
-          ...target,
-          enabled: nextEnabled,
-          status: result.status || (nextEnabled ? 'enabled' : 'disabled')
-        }
-      }
-      message.success(nextEnabled ? '已分发到 ' + platformLabel(platform) : '已停止分发到 ' + platformLabel(platform))
+    const result = fingerprint
+      ? await setSkillDistribution(skill.controlKey, platform, enabled, fingerprint)
+      : await setSkillDistribution(skill.controlKey, platform, enabled)
+    if (result?.success === true && result.status === (enabled ? 'enabled' : 'disabled')) {
+      message.success(enabled ? '已分发到 ' + platformLabel(platform) : '已停止分发到 ' + platformLabel(platform))
     } else {
       notifyRefusal(result)
     }
@@ -521,16 +632,30 @@ function closeMigration() {
   showMigration.value = false
   migrationPlan.value = null
   migrationSelections.value = {}
+  selectedGroupIds.value = []
   migrationError.value = ''
 }
 
 async function loadMigrationPlan() {
   migrationPlan.value = null
   migrationSelections.value = {}
-  migrationPlan.value = await previewSkillMigration()
+  selectedGroupIds.value = []
+  const plan = await previewSkillMigration()
+  if (!plan?.fingerprint || plan.success === false) throw new Error(plan?.message || '迁移预览不可用')
+  migrationPlan.value = plan
+  selectedGroupIds.value = migrationGroups.value.map(group => group.id)
+  if (!migrationGroups.value.length) {
+    migrationReport.value = {
+      text: `没有待迁移的技能 · 无需变更 ${migrationSummary.value.unchanged} · 跳过 ${migrationSummary.value.skipped}`,
+      skipped: migrationPlan.value.skipped
+    }
+    showMigration.value = false
+  }
 }
 
 async function openMigrationPreview() {
+  if (migrationBusy.value) return
+  migrationReport.value = null
   showMigration.value = true
   migrationBusy.value = true
   migrationError.value = ''
@@ -541,7 +666,6 @@ async function openMigrationPreview() {
   } finally {
     migrationBusy.value = false
   }
-  if (migrationPlan.value?.conflicts.length === 0) await submitMigration()
 }
 
 async function submitMigration() {
@@ -550,9 +674,16 @@ async function submitMigration() {
   migrationError.value = ''
   let completed = false
   try {
-    const result = await applySkillMigration(migrationPlan.value.fingerprint, migrationSelections.value)
+    const ids = selectedGroupIds.value
+    const selections = Object.fromEntries(Object.entries(migrationSelections.value).filter(([id]) => ids.includes(id)))
+    const result = await applySkillMigration(migrationPlan.value.fingerprint, selections, ids)
+    if (!result.success) throw new Error(result.message || '迁移失败')
+    migrationReport.value = {
+      text: `已迁移 ${result.summary?.migrated ?? ids.length} 组 · 跳过 ${result.summary?.skipped ?? 0} · 可在迁移记录中恢复`,
+      backupPaths: result.backupPaths
+    }
     completed = true
-    message.success(result.backupPaths?.length ? '统一管理已启用，原版本备份在各技能目录旁' : '统一管理已启用')
+    message.success('所选技能迁移完成')
     await loadLibrary()
   } catch (error) {
     migrationError.value = errorText(error, '迁移失败')
@@ -569,8 +700,46 @@ async function submitMigration() {
   }
 }
 
+function switchPage(value) {
+  page.value = value
+  if (value === 'history') loadHistory()
+}
+
+async function loadHistory() {
+  if (historyLoading.value) return
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const result = await getSkillMigrations()
+    if (!Array.isArray(result.records)) throw new Error(result.message || '无法读取迁移记录')
+    records.value = result.records
+  } catch (error) {
+    historyError.value = errorText(error, '无法读取迁移记录')
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+async function restore() {
+  if (restoring.value || !restoreRecord.value) return
+  restoring.value = true
+  restoreError.value = ''
+  try {
+    const result = await restoreSkillMigration(restoreRecord.value.id)
+    if (!result.success || result.status !== 'restored') throw new Error(result.message || '恢复未完成')
+    restoreRecord.value = null
+    migrationReport.value = null
+    message.success('已恢复迁移前的技能')
+    await Promise.all([loadHistory(), loadLibrary()])
+  } catch (error) {
+    restoreError.value = errorText(error, '恢复失败，请检查备份')
+  } finally {
+    restoring.value = false
+  }
+}
+
 async function handleImport() {
-  if (!supportsOperationPlatform.value || operationPlatform.value !== 'claude') return
+  if (!platformKeySet.value.has('claude') || importing.value) return
   importing.value = true
   try {
     const result = await importFromClaude('skills')
@@ -587,27 +756,38 @@ async function handleImport() {
   }
 }
 
-async function handleRefresh() {
-  if (!supportsOperationPlatform.value || refreshing.value) return
-  const platform = operationPlatform.value
-  const isCurrent = () => platform === operationPlatform.value
+function openRepoManager(platform) {
+  repoPlatform.value = platform
+  showRepoManager.value = true
+}
+
+function refreshPlatformSkills(platform) {
+  if (refreshing.value) return
+  refreshPlatform.value = platform
+  failedSources.value = []
+  refreshTask.value = null
+  return handleRefresh()
+}
+
+async function handleRefresh(repoId) {
+  const platform = refreshPlatform.value
+  if (!platformKeySet.value.has(platform) || refreshing.value) return
 
   refreshing.value = true
   try {
-    const result = await refreshSkills(platform, {})
-    if (!isCurrent()) return
+    const result = await refreshSkills(platform, repoId ? { repoId } : {})
     refreshTask.value = result?.task || null
     let task = result?.task
     while (task && ['queued', 'running'].includes(task.status)) {
       await new Promise(resolve => setTimeout(resolve, 250))
       const taskResult = await getSkillRefreshTask(task.id, { platform })
-      if (!isCurrent()) return
       task = taskResult?.task
       refreshTask.value = task
     }
-    if (!isCurrent()) return
-    if (task?.status === 'failed') {
-      message.error(task.error || '远端刷新失败')
+    const remaining = repoId ? failedSources.value.filter(item => item.repoId !== repoId) : []
+    failedSources.value = [...remaining, ...(task?.failedRepos || [])]
+    if (!['partial', 'succeeded'].includes(task?.status)) {
+      message.error(task?.error || '远端刷新失败或已中断')
       return
     }
     if (task?.status === 'partial') {
@@ -617,9 +797,9 @@ async function handleRefresh() {
     }
     await loadLibrary()
   } catch (error) {
-    if (isCurrent()) message.error('刷新失败: ' + errorText(error, '未知错误'))
+    message.error('刷新失败: ' + errorText(error, '未知错误'))
   } finally {
-    if (isCurrent()) refreshing.value = false
+    refreshing.value = false
   }
 }
 
@@ -630,7 +810,7 @@ function openOmpSettings() {
 }
 
 async function handleOmpSettingsSaved(_settings, operationToken) {
-  if (operationPlatform.value !== 'omp' || !showOmpSettingsModal.value || operationToken !== ompSettingsEpoch.value) return
+  if (!showOmpSettings.value || !showOmpSettingsModal.value || operationToken !== ompSettingsEpoch.value) return
   showOmpSettingsModal.value = false
   const refreshed = await completeOmpSkillSettingsSave(() => {}, loadLibrary)
   if (operationToken !== ompSettingsEpoch.value) return
@@ -640,32 +820,10 @@ async function handleOmpSettingsSaved(_settings, operationToken) {
 
 function openDetail(skill) {
   if (!skill?.directory) return
-  selectedSkill.value = skill
-  detailPlatform.value = skill.platform || operationPlatform.value
+  selectedSkill.value = { ...skill, labels: Object.fromEntries(platforms.value.map(item => [item.key, platformLabel(item.key)])) }
+  detailPlatform.value = skill.platform || props.platform || platforms.value[0]?.key || ''
   showDetailDrawer.value = true
 }
-
-function truncate(text, length) {
-  return text?.length > length ? text.slice(0, length) + '...' : text
-}
-
-function applyOperationPlatformFromProps() {
-  const candidate = String(props.platform || '').trim().toLowerCase()
-  if (candidate && platformKeySet.value.has(candidate)) {
-    operationPlatform.value = candidate
-  }
-}
-
-watch(platforms, () => {
-  if (platforms.value.length === 0) return
-  if (!platformKeySet.value.has(operationPlatform.value)) {
-    operationPlatform.value = platforms.value[0].key
-  }
-}, { immediate: true })
-
-watch(() => props.platform, () => {
-  applyOperationPlatformFromProps()
-})
 
 onMounted(() => {
   if (!props.inDrawer || props.drawerVisible) {
@@ -676,85 +834,343 @@ onMounted(() => {
 watch(() => props.drawerVisible, value => {
   if (value) loadLibrary()
   else {
-    promptedThisOpening = false
+    page.value = 'local'
+    if (!restoring.value) restoreRecord.value = null
+    if (!updating.value) updatePlan.value = null
     closeMigration()
   }
 })
 
-watch(operationPlatform, platform => {
+watch(showOmpSettings, available => {
+  if (available) return
   ompSettingsEpoch.value += 1
-  refreshTask.value = null
-  refreshing.value = false
-  if (platform !== 'omp') showOmpSettingsModal.value = false
+  showOmpSettingsModal.value = false
 })
 </script>
 
-<style scoped>
-.back-btn { padding: 4px; }
-.action-btn { padding: 4px 8px; }
-.operation-platform-select { width: 132px; margin-left: auto; }
+<style scoped src="../styles/resource-select.css"></style>
 
-.skill-library-card.asset-card {
+<style scoped>
+.skill-library-panel {
+  --library-gutter: 18px;
+  container-type: inline-size;
+  display: flex;
   flex-direction: column;
-  align-items: stretch;
-  cursor: default;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.skill-library-panel.in-drawer {
+  --library-gutter: 14px;
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+}
+
+.library-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 18px var(--library-gutter) 3px;
+}
+
+.library-header h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.library-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 clamp(12px, 4cqi, 24px);
+  padding-inline: var(--library-gutter);
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.library-nav button {
+  min-height: 44px;
+  margin-bottom: -1px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.library-nav button[aria-pressed="true"] {
+  border-color: var(--brand-title-color);
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
+.library-nav button:hover,
+.skill-detail-trigger:hover {
+  color: var(--brand-title-color);
+}
+
+.library-nav button:focus-visible,
+.skill-detail-trigger:focus-visible,
+.library-content summary:focus-visible,
+.skill-library-panel :deep(.n-button:focus-visible),
+.library-target-control :deep(.n-switch:focus-visible) {
+  outline: 2px solid var(--brand-title-color);
+  outline-offset: 2px;
+}
+
+.library-tools {
+  display: grid;
+  gap: 10px;
+  padding: 14px var(--library-gutter);
+  border-bottom: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+}
+
+.library-actions,
+.library-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.library-actions { gap: 10px 16px; }
+.library-note { color: var(--text-secondary); font-size: 13px; }
+
+.library-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(7rem, 9rem));
+  gap: 8px;
+}
+
+.library-content {
+  min-width: 0;
+  padding: 12px var(--library-gutter) 18px;
+}
+.in-drawer .library-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.library-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 148px;
+  margin: 0;
+  padding: 14px;
+  color: var(--text-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.library-state[role="alert"] {
+  min-height: 0;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+}
+.is-loading :deep(.n-spin-content) { min-height: 148px; }
+
+.results-label {
+  margin: 6px 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.resource-list {
+  margin: 0;
+  padding: 0;
+  border-block: 1px solid var(--border-primary);
+  list-style: none;
+}
+.resource-list > li + li { border-top: 1px solid var(--border-primary); }
+
+.skill-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 14px 0;
+}
+
+.skill-identity {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.skill-glyph {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+.skill-glyph.is-distributed {
+  background: var(--primary-color-soft);
+  color: var(--brand-title-color);
 }
 
 .skill-detail-trigger {
-  min-width: 0;
-  justify-content: flex-start;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 650;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.skill-detail-trigger:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-.skill-detail-trigger :deep(.n-button__content),
-.library-target-label {
-  display: block;
+.skill-description {
+  display: -webkit-box;
+  margin: 2px 0 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
+.skill-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.library-content code { font-family: var(--font-mono); }
+
+.scan-paths {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.scan-paths dl {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  padding: 6px 0;
+  font-size: 12px;
+}
+.scan-paths dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.library-content summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.library-content summary:hover {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
 .library-targets {
   display: flex;
-  gap: 8px;
-  min-width: 0;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-primary);
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-inline-start: 46px;
 }
-
-.library-target,
-.library-target-control {
-  display: flex;
+.library-target, .library-target-control {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
+  max-width: 100%;
+}
+.library-target-control {
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.library-target-control :deep(.n-switch) {
+  flex: none;
+  min-height: 24px;
 }
 
-.library-target-control :deep(.n-switch),
-.library-target > .n-button { flex: none; }
-.library-target-label { font-size: 12px; }
-
-@media (max-width: 540px) {
-  .library-target {
-    flex: 1 1 0;
-    flex-direction: column;
-  }
-
-  .library-target-control {
-    flex-direction: column;
-    width: 100%;
-  }
-
-  .library-target-label {
-    max-width: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: center;
-  }
+.history-row {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.report {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  overflow-wrap: anywhere;
+}
+.report p { margin: 0; }
+.report-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.history-row > div, .versions > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.history-row code, .report code, .skill-migration-modal code {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
-.skill-migration-modal { width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
-.migration-conflicts { display: grid; gap: 12px; max-height: 52vh; overflow: auto; }
-.migration-conflict { min-width: 0; border: 1px solid var(--border-primary); border-radius: 6px; }
-.migration-conflict :deep(.n-radio-group) { display: grid; gap: 8px; }
-.migration-path { display: block; color: var(--text-tertiary); overflow-wrap: anywhere; }
+@container (max-width: 520px) {
+  .library-action-buttons { width: 100%; }
+  .library-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .library-search { grid-column: 1 / -1; }
+  .library-targets { margin-inline-start: 0; }
+}
+
+@media (pointer: coarse) {
+  .library-actions :deep(.n-button), .library-content summary { min-height: 44px; }
+  .library-target-control { min-height: 44px; }
+  .library-search { min-height: 44px; }
+  .library-content summary { padding-block: 11px; }
+}
+
+.skill-migration-modal { width: min(760px, calc(100vw - 32px)); max-height: 92dvh; overflow: auto; overflow-wrap: anywhere; }
+.migration-conflicts { display: grid; gap: 12px; max-height: 50dvh; overflow: auto; }
+.migration-conflict { min-width: 0; border: 1px solid var(--border-primary); border-radius: 6px; padding: 10px; }
+.migration-conflict label { display: block; padding-block: 6px; cursor: pointer; }
+.migration-path { display: block; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 12px; }
+.versions pre { max-height: 25dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 </style>

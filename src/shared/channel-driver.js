@@ -103,6 +103,11 @@ function createChannelDriver({
     }
   };
   driver.list = (...args) => call('list', listMethod, args, sanitizeChannels);
+  driver.poolStatus = () => {
+    // The scheduler in turn uses this driver's list(), so load it lazily.
+    const { getSchedulerState } = require('../server/services/channel-scheduler');
+    return ok(platform, capability, 'poolStatus', { scheduler: getSchedulerState(platform) });
+  };
   driver.getEnabled = (...args) => call('getEnabled', 'getEnabledChannels', args, channels => sanitizeChannels(channels).channels);
   driver.create = (input, ...rest) => {
     if (input == null && rest.length === 0) return invalid(platform, capability, 'create', new Error('Channel input is required'));

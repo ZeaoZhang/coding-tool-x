@@ -393,16 +393,6 @@ function syncCurrentCodexChannel() {
   });
 }
 
-// 服务启动时自动同步环境变量
-try {
-  const data = service.loadChannels();
-  if (data.channels && data.channels.length > 0) {
-    syncAllChannelEnvVars();
-  }
-} catch (err) {
-  console.warn('[Codex Channels] Auto sync env vars failed:', err.message);
-}
-
 module.exports = {
   getChannels,
   createChannel,

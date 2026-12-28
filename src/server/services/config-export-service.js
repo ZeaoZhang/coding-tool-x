@@ -13,7 +13,7 @@ const yaml = require('js-yaml');
 const configTemplatesService = require('./config-templates-service');
 const { AgentsService } = require('../../platforms/agents-service');
 const { CommandsService } = require('../../platforms/commands-service');
-const { SkillService } = require('./skill-service');
+const { SkillService, getNativeSkillRoot } = require('./skill-service');
 const { PluginsService } = require('./plugins-service');
 const { PATHS, NATIVE_PATHS } = require('../../config/paths');
 const { getPlatformContext } = require('../platform-context');
@@ -345,20 +345,8 @@ function readNativeDirectorySnapshot(dirPath) {
 }
 
 function writeJsonFileAbsolute(filePath, data, overwrite, options = {}) {
-  if (data === undefined) {
-    return 'failed';
-  }
-  if (fs.existsSync(filePath) && !overwrite) return 'skipped';
-  ensureDir(path.dirname(filePath));
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-  if (options.mode) {
-    try {
-      fs.chmodSync(filePath, options.mode);
-    } catch (err) {
-      // ignore chmod errors
-    }
-  }
-  return 'success';
+  if (data === undefined) return 'failed';
+  return writeTextFileAbsolute(filePath, JSON.stringify(data, null, 2), overwrite, options);
 }
 
 function writeYamlFileAbsolute(filePath, data, overwrite, options = {}) {
@@ -374,20 +362,22 @@ function writeYamlFileAbsolute(filePath, data, overwrite, options = {}) {
 }
 
 function writeTextFileAbsolute(filePath, content, overwrite, options = {}) {
-  if (content === undefined || content === null) {
-    return 'failed';
-  }
-  if (fs.existsSync(filePath) && !overwrite) return 'skipped';
+  if (content == null) return 'failed';
+  const current = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (current && (!overwrite || !current.isFile())) return 'skipped';
   ensureDir(path.dirname(filePath));
-  fs.writeFileSync(filePath, content, 'utf8');
-  if (options.mode) {
-    try {
-      fs.chmodSync(filePath, options.mode);
-    } catch (err) {
-      // ignore chmod errors
-    }
+  const temp = filePath + '.' + crypto.randomUUID() + '.tmp';
+  const mode = options.mode || (current ? current.mode & 0o777 : 0o600);
+  try {
+    fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
+    if (!fs.readFileSync(temp).equals(Buffer.from(content))) throw new Error('配置回读失败');
+    fs.chmodSync(temp, mode);
+    if (overwrite) fs.renameSync(temp, filePath);
+    else fs.linkSync(temp, filePath);
+    return 'success';
+  } finally {
+    fs.rmSync(temp, { force: true });
   }
-  return 'success';
 }
 
 function writeNativeConfigAbsolute(spec, entry, overwrite) {
@@ -415,41 +405,25 @@ function writeNativeConfigAbsolute(spec, entry, overwrite) {
 }
 
 function writeNativeDirectoryAbsolute(dirPath, files = [], overwrite) {
-  if (!dirPath || !Array.isArray(files)) {
-    return 'failed';
-  }
-  if (files.length === 0) {
-    return 'skipped';
-  }
-  if (fs.existsSync(dirPath) && !overwrite) {
-    return 'skipped';
-  }
-  if (fs.existsSync(dirPath)) {
-    fs.rmSync(dirPath, { recursive: true, force: true });
-  }
-  ensureDir(dirPath);
-
-  let failed = false;
-  for (const file of files) {
-    const filePath = resolveSafePath(dirPath, file.path);
-    if (!filePath) {
-      failed = true;
-      break;
-    }
+  if (!dirPath || !files.length) return 'skipped';
+  if (fs.existsSync(dirPath) && !overwrite) return 'skipped';
+  ensureDir(path.dirname(dirPath));
+  const stage = fs.mkdtempSync(dirPath + '.import-');
+  const old = stage + '.previous';
+  try {
+    if (!writePluginFiles(stage, files)) return 'failed';
+    if (fs.existsSync(dirPath)) fs.renameSync(dirPath, old);
     try {
-      ensureDir(path.dirname(filePath));
-      if (file.encoding === NATIVE_DIR_FILE_ENCODING || file.encoding === SKILL_FILE_ENCODING) {
-        fs.writeFileSync(filePath, Buffer.from(file.content || '', file.encoding));
-      } else {
-        fs.writeFileSync(filePath, file.content || '', file.encoding || 'utf8');
-      }
-    } catch (err) {
-      failed = true;
-      break;
+      fs.renameSync(stage, dirPath);
+    } catch (error) {
+      if (fs.existsSync(old)) fs.renameSync(old, dirPath);
+      throw error;
     }
+    fs.rmSync(old, { recursive: true, force: true });
+    return 'success';
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
   }
-
-  return failed ? 'failed' : 'success';
 }
 
 function getConfigFilePath() {
@@ -463,6 +437,13 @@ function getConfigFilePath() {
 
 function buildExportReadme(exportData) {
   const exportedAt = exportData.exportedAt ? new Date(exportData.exportedAt).toLocaleString('zh-CN') : '';
+  if (!exportData.sensitive) {
+    return `# Coding Tool 普通配置包（不含凭据）
+
+导出时间: ${exportedAt}
+仅包含界面显示偏好，不含渠道、原生配置、脚本或其他文件。迁移配置不能撤销单次操作。
+`;
+  }
   return `# Coding Tool 配置导出包
 
 导出时间: ${exportedAt}
@@ -481,7 +462,7 @@ function buildExportReadme(exportData) {
 - 高级配置（端口、日志、性能等）
 - 通知 Hook / 插件脚本（如 notify-hook.js）
 
-> 注意：配置包可能包含 API Key、Webhook 等敏感信息，请妥善保管。
+> 敏感：此包可能包含明文 API Key、OAuth 凭据及 Webhook。请勿分享或上传，迁移后请安全删除。
 `;
 }
 
@@ -491,7 +472,7 @@ function resolveSafePath(baseDir, relativePath) {
   if (path.isAbsolute(normalized)) return null;
   const resolved = path.resolve(baseDir, normalized);
   const relative = path.relative(baseDir, resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
   return resolved;
 }
 
@@ -760,74 +741,6 @@ function buildOpenCodeNativeConfig(channels = []) {
   return config;
 }
 
-function syncImportedChannelsToNativeConfigs(importChannelsByType, nativeConfigs, overwrite) {
-  const hasNativeConfigFor = (platform) => !!nativeConfigs?.[platform] && Object.keys(nativeConfigs[platform]).length > 0;
-
-  try {
-    if (!hasNativeConfigFor('claude')) {
-      const primaryClaudeChannel = pickPrimaryChannel(importChannelsByType.claude);
-      const persistedClaudeChannel = findMatchingPersistedChannel(
-        readDriverChannels(channelsService),
-        primaryClaudeChannel,
-        [
-          (channel, imported) => channel.name === imported.name && channel.baseUrl === imported.baseUrl
-        ]
-      );
-      if (persistedClaudeChannel?.id) {
-        ensureDir(path.dirname(NATIVE_PATHS.claude.settings));
-        channelsService.applyNativeConfig(persistedClaudeChannel.id);
-      }
-    }
-  } catch (err) {
-    console.warn('[ConfigImport] Claude native sync fallback failed:', err.message);
-  }
-
-  try {
-    if (!hasNativeConfigFor('codex') && (importChannelsByType.codex || []).length > 0) {
-      codexChannelsService.writeMultiChannelConfig(importChannelsByType.codex || []);
-    }
-  } catch (err) {
-    console.warn('[ConfigImport] Codex native sync fallback failed:', err.message);
-  }
-
-  try {
-    if (!hasNativeConfigFor('gemini')) {
-      const primaryGeminiChannel = pickPrimaryChannel(importChannelsByType.gemini);
-      const persistedGeminiChannel = findMatchingPersistedChannel(
-        readDriverChannels(geminiChannelsService),
-        primaryGeminiChannel,
-        [
-          (channel, imported) => channel.name === imported.name && channel.baseUrl === imported.baseUrl
-        ]
-      );
-      if (persistedGeminiChannel?.id) {
-        geminiChannelsService.applyNativeConfig(persistedGeminiChannel.id);
-      }
-    }
-  } catch (err) {
-    console.warn('[ConfigImport] Gemini native sync fallback failed:', err.message);
-  }
-
-  try {
-    if (!hasNativeConfigFor('opencode') && (importChannelsByType.opencode || []).length > 0) {
-      const openCodeSpecs = getNativeConfigSpecs().opencode || {};
-      const preferredSpec = [
-        openCodeSpecs.opencodeJsonc,
-        openCodeSpecs.opencodeJson,
-        openCodeSpecs.configJson
-      ].find(spec => spec?.path && fs.existsSync(spec.path))
-        || openCodeSpecs.opencodeJson
-        || openCodeSpecs.configJson;
-
-      if (preferredSpec?.path) {
-        const payload = buildOpenCodeNativeConfig(importChannelsByType.opencode || []);
-        writeTextFileAbsolute(preferredSpec.path, JSON.stringify(payload, null, 2), overwrite);
-      }
-    }
-  } catch (err) {
-    console.warn('[ConfigImport] OpenCode native sync fallback failed:', err.message);
-  }
-}
 
 function collectSkillFiles(baseDir) {
   const files = [];
@@ -1824,32 +1737,6 @@ function mergeTomlFile(filePath, updates = {}, overwrite = true) {
   return 'success';
 }
 
-function mergePluginRepoConfig(platform, snapshot = {}, overwrite = true) {
-  const reposPath = PATHS.pluginRepos?.[platform];
-  const marketCachePath = PATHS.pluginMarketCache?.[platform];
-  let changed = 0;
-  let skipped = 0;
-  let failed = 0;
-
-  const reposContent = snapshot.control?.repos?.content;
-  if (reposPath && reposContent && typeof reposContent === 'object') {
-    const status = writeJsonFileAbsolute(reposPath, reposContent, overwrite);
-    if (status === 'success') changed++;
-    else if (status === 'skipped') skipped++;
-    else failed++;
-  }
-
-  const marketCacheContent = snapshot.control?.marketCache?.content;
-  if (marketCachePath && marketCacheContent && typeof marketCacheContent === 'object') {
-    const status = writeJsonFileAbsolute(marketCachePath, marketCacheContent, overwrite);
-    if (status === 'success') changed++;
-    else if (status === 'skipped') skipped++;
-    else failed++;
-  }
-
-  return { changed, skipped, failed };
-}
-
 function mergeCodexPluginConfig(snapshot = {}, plugins = [], overwrite = true) {
   const nativeConfig = snapshot.control?.nativeConfig;
   if (nativeConfig?.content !== undefined) {
@@ -1976,18 +1863,8 @@ function importPluginToDirectory(platform, plugin, baseDir, overwrite) {
     return 'failed';
   }
 
-  if (fs.existsSync(pluginDir)) {
-    if (!overwrite) {
-      return 'skipped';
-    }
-    fs.rmSync(pluginDir, { recursive: true, force: true });
-  }
-
-  ensureDir(pluginDir);
-  const wroteFiles = writePluginFiles(pluginDir, files);
-  if (!wroteFiles) {
-    return 'failed';
-  }
+  const status = writeNativeDirectoryAbsolute(pluginDir, files, overwrite);
+  if (status !== 'success') return status;
 
   const sourceMeta = {
     repoId: plugin.repoId || '',
@@ -2007,79 +1884,11 @@ function importPluginToDirectory(platform, plugin, baseDir, overwrite) {
     writeJsonFileAbsolute(path.join(pluginDir, '.cc-tool-plugin-source.json'), sourceMeta, true);
   }
 
-  if (platform === 'claude') {
+  if (platform === 'claude' && overwrite) {
     updateClaudePluginRegistry(plugin, pluginDir);
   }
 
   return 'success';
-}
-
-function applyImportStatus(results, status) {
-  if (status === 'success') {
-    results.plugins.success++;
-  } else if (status === 'skipped') {
-    results.plugins.skipped++;
-  } else {
-    results.plugins.failed++;
-  }
-}
-
-function importPluginsByPlatformSnapshot(snapshotByPlatform = {}, legacyPlugins = [], overwrite = true, results) {
-  const pluginsByPlatform = getPluginsByPlatformItems(legacyPlugins, snapshotByPlatform);
-
-  for (const platform of PLUGIN_PLATFORMS) {
-    const snapshot = snapshotByPlatform?.[platform] && typeof snapshotByPlatform[platform] === 'object'
-      ? snapshotByPlatform[platform]
-      : {};
-    const repoStatus = mergePluginRepoConfig(platform, snapshot, overwrite);
-    results.plugins.success += repoStatus.changed;
-    results.plugins.skipped += repoStatus.skipped;
-    results.plugins.failed += repoStatus.failed;
-
-    const plugins = pluginsByPlatform[platform] || [];
-    const hasControl = snapshot?.control && Object.keys(snapshot.control).length > 0;
-
-    if (platform === 'codex' && (hasControl || plugins.length > 0)) {
-      applyImportStatus(results, mergeCodexPluginConfig(snapshot, plugins, overwrite));
-    } else if (platform === 'opencode' && (hasControl || plugins.length > 0)) {
-      const packages = plugins
-        .filter(plugin => plugin.type === 'opencode-package' || plugin.pluginType === 'npm')
-        .map(plugin => plugin.name || plugin.directory)
-        .filter(Boolean);
-      applyImportStatus(results, writeOpenCodePluginConfig(packages, overwrite));
-    } else if (platform === 'omp' && (hasControl || plugins.length > 0)) {
-      applyImportStatus(results, writeOmpPluginSettings(plugins, snapshot, overwrite));
-    }
-
-    for (const plugin of plugins) {
-      try {
-        if (platform === 'codex') {
-          applyImportStatus(results, importPluginToDirectory(platform, plugin, CODEX_PLUGINS_CACHE_DIR, overwrite));
-        } else if (platform === 'opencode') {
-          if (plugin.type === 'opencode-package' || plugin.pluginType === 'npm') {
-            continue;
-          }
-          applyImportStatus(results, importPluginToDirectory(platform, plugin, getOpenCodePluginsDir(), overwrite));
-        } else if (platform === 'omp') {
-          if (plugin.type === 'omp-package' || plugin.pluginType === 'package') {
-            continue;
-          }
-          applyImportStatus(results, importPluginToDirectory(platform, plugin, OMP_EXTENSIONS_DIR, overwrite));
-        } else if (platform === 'claude') {
-          const isLegacy = plugin.type === 'legacy';
-          applyImportStatus(results, importPluginToDirectory(
-            platform,
-            plugin,
-            isLegacy ? LEGACY_PLUGINS_DIR : CLAUDE_PLUGINS_DIR,
-            overwrite
-          ));
-        }
-      } catch (err) {
-        console.error(`[ConfigImport] Failed to import ${platform} plugin ${plugin?.name}:`, err);
-        results.plugins.failed++;
-      }
-    }
-  }
 }
 
 function updateClaudePluginRegistry(plugin, pluginDir) {
@@ -2117,19 +1926,6 @@ function updateClaudePluginRegistry(plugin, pluginDir) {
   writeJsonFileAbsolute(CLAUDE_SETTINGS_PATH, settings, true);
 }
 
-function writeTextFile(baseDir, relativePath, content, overwrite) {
-  if (!content && content !== '') {
-    return 'failed';
-  }
-  const targetPath = resolveSafePath(baseDir, relativePath);
-  if (!targetPath) return 'failed';
-  if (fs.existsSync(targetPath) && !overwrite) return 'skipped';
-
-  ensureDir(path.dirname(targetPath));
-  fs.writeFileSync(targetPath, content, 'utf8');
-  return 'success';
-}
-
 function readDriverChannels(driver) {
   const result = typeof driver?.list === 'function' ? driver.list() : null;
   const data = result?.status === 'ok' ? result.data : result;
@@ -2146,12 +1942,50 @@ function getAllChannelsByType() {
   };
 }
 
+// Build ordinary archives from finite values only. Even names, URLs, custom
+// platform IDs and base64 resource files can contain credentials.
+function exportDisplayPreferences() {
+  const source = readJsonFileSafe(CC_UI_CONFIG_PATH) || require('./ui-config').loadUIConfig();
+  const platforms = ['claude', 'codex', 'gemini', 'opencode', 'omp'];
+  const preferences = {};
+  if (['dark', 'light', 'auto', 'system'].includes(source.theme)) preferences.theme = source.theme;
+  if (Array.isArray(source.enabledCliPlatforms)) {
+    preferences.enabledCliPlatforms = source.enabledCliPlatforms.filter(key => platforms.includes(key));
+  }
+  for (const [group, keys] of Object.entries({
+    panelVisibility: ['showChannels', 'showLogs'],
+    channelBalance: ['showRemaining'],
+    channelLocks: platforms
+  })) {
+    for (const key of keys) {
+      const value = source[group]?.[key];
+      if (typeof value === 'boolean') (preferences[group] ||= {})[key] = value;
+    }
+  }
+  return preferences;
+}
+
 /**
  * 导出所有配置为JSON
  * @returns {Object} 配置导出对象
  */
-function exportAllConfigs() {
+function exportAllConfigs(options = {}) {
   try {
+    if (options.includeSensitive !== true) {
+      return {
+        success: true,
+        data: {
+          version: CONFIG_VERSION,
+          exportedAt: new Date().toISOString(),
+          sensitive: false,
+          data: { uiConfig: exportDisplayPreferences() }
+        }
+      };
+    }
+    if (options.confirmSensitive !== true) {
+      return { success: false, message: '完整导出包含明文凭据，请明确确认' };
+    }
+
     // 获取所有配置模板(只导出自定义模板)
     const allConfigTemplates = configTemplatesService.getAllTemplates();
     const customConfigTemplates = allConfigTemplates.filter(t => !t.isBuiltin);
@@ -2220,6 +2054,7 @@ function exportAllConfigs() {
 
     const exportData = {
       version: CONFIG_VERSION,
+      sensitive: true,
       exportedAt: new Date().toISOString(),
       data: {
         configTemplates: customConfigTemplates,
@@ -2251,12 +2086,8 @@ function exportAllConfigs() {
       success: true,
       data: exportData
     };
-  } catch (error) {
-    console.error('[ConfigExport] 导出配置失败:', error);
-    return {
-      success: false,
-      message: error.message
-    };
+  } catch {
+    return { success: false, message: '无法读取导出配置，请检查文件和访问权限' };
   }
 }
 
@@ -2264,8 +2095,8 @@ function exportAllConfigs() {
  * 导出所有配置为 ZIP
  * @returns {Object} { success, data: Buffer, filename }
  */
-function exportAllConfigsZip() {
-  const result = exportAllConfigs();
+function exportAllConfigsZip(options) {
+  const result = exportAllConfigs(options);
   if (!result.success) {
     return result;
   }
@@ -2280,7 +2111,7 @@ function exportAllConfigsZip() {
   return {
     success: true,
     data: zip.toBuffer(),
-    filename: `ctx-config-${new Date().toISOString().split('T')[0]}.zip`
+    filename: `ctx-config-${exportData.sensitive ? 'sensitive-' : ''}${exportData.exportedAt.slice(0, 10)}.zip`
   };
 }
 
@@ -3031,671 +2862,431 @@ function importManagedSkillBackupItem(item, platform, skillService, overwrite, r
   results.skills.skipped += skippedLinks;
 }
 
-/**
- * 导入配置
- * @param {Object} importData - 导入的配置对象
- * @param {Object} options - 导入选项 { overwrite: boolean }
- * @returns {Object} 导入结果
- */
-async function importConfigs(importData, options = {}) {
-  const { overwrite = true } = options; // 默认覆盖模式
-  const results = {
-    configTemplates: { success: 0, failed: 0, skipped: 0 },
-    channels: { success: 0, failed: 0, skipped: 0 },
-    workspaces: { success: 0, failed: 0, skipped: 0 },
-    favorites: { success: 0, failed: 0, skipped: 0 },
-    agents: { success: 0, failed: 0, skipped: 0 },
-    skills: { success: 0, failed: 0, skipped: 0 },
-    commands: { success: 0, failed: 0, skipped: 0 },
-    mcpServers: { success: 0, failed: 0, skipped: 0 },
-    plugins: { success: 0, failed: 0, skipped: 0 },
-    markdownFiles: { success: 0, failed: 0, skipped: 0 },
-    uiConfig: { success: 0, failed: 0, skipped: 0 },
-    prompts: { success: 0, failed: 0, skipped: 0 },
-    security: { success: 0, failed: 0, skipped: 0 },
-    appConfig: { success: 0, failed: 0, skipped: 0 },
-    nativeConfigs: { success: 0, failed: 0, skipped: 0 },
-    oauthCredentials: { success: 0, failed: 0, skipped: 0 },
-    claudeHooks: { success: 0, failed: 0, skipped: 0 }
-  };
+// The same server-resolved operations drive preview and execution. Public changes
+// contain paths and action metadata, never the imported values or the originals.
+const PLAN_KEY = crypto.randomBytes(32);
+const IMPORT_TYPES = [
+  'configTemplates', 'channels', 'workspaces', 'favorites', 'agents', 'skills', 'commands',
+  'mcpServers', 'plugins', 'markdownFiles', 'uiConfig', 'prompts', 'security', 'appConfig',
+  'nativeConfigs', 'oauthCredentials', 'claudeHooks'
+];
 
-  try {
-    // 验证导入数据格式
-    if (!importData || !importData.data) {
-      throw new Error('无效的导入数据格式');
+function targetDigest(target) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const hash = crypto.createHash('sha256').update(String(stat.mode));
+  if (stat.isDirectory()) {
+    for (const name of fs.readdirSync(target).sort()) {
+      hash.update(JSON.stringify([name, targetDigest(path.join(target, name))]));
     }
-
-    const {
-      configTemplates = [],
-      channels = [],
-      channelsByType = null,
-      workspaces = null,
-      favorites = null,
-      agents = [],
-      agentsByPlatform = {},
-      skills = [],
-      skillsByPlatform = {},
-      commands = [],
-      commandsByPlatform = {},
-      plugins = [],
-      pluginsByPlatform = {},
-      mcpServers = [],
-      markdownFiles = {},
-      uiConfig = null,
-      prompts = null,
-      security = null,
-      appConfig = null,
-      nativeConfigs = {},
-      oauthCredentials = null,
-      claudeHooks = null
-    } = importData.data;
-
-    const importAgentsByPlatform = normalizePlatformItems(agents, agentsByPlatform, AGENT_PLATFORMS);
-    const importSkillsByPlatform = normalizePlatformItems(skills, skillsByPlatform, SKILL_PLATFORMS);
-    const importCommandsByPlatform = normalizePlatformItems(commands, commandsByPlatform, COMMAND_PLATFORMS);
-
-    const hasTypedChannels = channelsByType && typeof channelsByType === 'object';
-    const importChannelsByType = {
-      claude: hasTypedChannels && Array.isArray(channelsByType.claude)
-        ? channelsByType.claude
-        : (Array.isArray(channels) ? channels : []),
-      codex: hasTypedChannels && Array.isArray(channelsByType.codex) ? channelsByType.codex : [],
-      gemini: hasTypedChannels && Array.isArray(channelsByType.gemini) ? channelsByType.gemini : [],
-      opencode: hasTypedChannels && Array.isArray(channelsByType.opencode) ? channelsByType.opencode : [],
-      omp: hasTypedChannels && Array.isArray(channelsByType.omp) ? channelsByType.omp: []
-    };
-
-    // 导入配置模板
-    for (const template of configTemplates) {
-      try {
-        const existing = configTemplatesService.getTemplateById(template.id);
-
-        if (existing && !overwrite) {
-          results.configTemplates.skipped++;
-          continue;
-        }
-
-        if (existing && overwrite) {
-          configTemplatesService.updateCustomTemplate(template.id, template);
-        } else {
-          const newTemplate = {
-            ...template,
-            isBuiltin: false,
-            importedAt: new Date().toISOString()
-          };
-          configTemplatesService.createCustomTemplate(newTemplate);
-        }
-        results.configTemplates.success++;
-      } catch (err) {
-        console.error(`[ConfigImport] 导入配置模板失败: ${template.name}`, err);
-        results.configTemplates.failed++;
-      }
-    }
-
-    // 导入频道配置（兼容旧结构 channels 和新结构 channelsByType）
-    const importTypedChannels = (type, driver, findExisting = null) => {
-      const sourceChannels = importChannelsByType[type];
-      for (const channel of sourceChannels) {
-        try {
-          const existingChannels = readDriverChannels(driver);
-          const existing = typeof findExisting === 'function'
-            ? findExisting(existingChannels, channel)
-            : existingChannels.find(c => c.id === channel.id);
-
-          if (existing && !overwrite) {
-            results.channels.skipped++;
-            continue;
-          }
-
-          if (existing && overwrite) {
-            driver.update(existing.id, { ...channel, id: existing.id });
-          } else {
-            driver.create(channel);
-          }
-          results.channels.success++;
-        } catch (err) {
-          console.error(`[ConfigImport] 导入${type}频道失败: ${channel.name}`, err);
-          results.channels.failed++;
-        }
-      }
-    };
-
-    importTypedChannels('claude', channelsService, (existingChannels, channel) =>
-      existingChannels.find(c => c.id === channel.id));
-
-    importTypedChannels('codex', codexChannelsService, (existingChannels, channel) =>
-      existingChannels.find(c =>
-        (channel.id && c.id === channel.id) ||
-        (channel.providerKey && c.providerKey === channel.providerKey)
-      ));
-
-    importTypedChannels('gemini', geminiChannelsService, (existingChannels, channel) =>
-      existingChannels.find(c =>
-        (channel.id && c.id === channel.id) ||
-        (channel.name && c.name === channel.name)
-      ));
-
-    importTypedChannels('opencode', opencodeChannelsService, (existingChannels, channel) =>
-      existingChannels.find(c =>
-        (channel.id && c.id === channel.id) ||
-        (channel.providerKey && c.providerKey === channel.providerKey) ||
-        (channel.name && channel.baseUrl && c.name === channel.name && c.baseUrl === channel.baseUrl)
-      ));
-
-    importTypedChannels('omp', ompChannelsService, (existingChannels, channel) =>
-      existingChannels.find(c =>
-        (channel.id && c.id === channel.id) ||
-        (channel.providerKey && c.providerKey === channel.providerKey) ||
-        (channel.name && channel.baseUrl && c.name === channel.name && c.baseUrl === channel.baseUrl)
-      ));
-    if ((importChannelsByType.omp || []).length > 0 && typeof ompChannelsService.syncManagedProviderExtension === 'function') {
-      ompChannelsService.syncManagedProviderExtension();
-    }
-
-    // 导入工作区配置
-    if (workspaces && overwrite) {
-      try {
-        const workspaceService = require('./workspace-service');
-        workspaceService.saveWorkspaces(workspaces);
-        results.workspaces.success = workspaces.workspaces?.length || 0;
-      } catch (err) {
-        console.error('[ConfigImport] 导入工作区失败:', err);
-        results.workspaces.failed++;
-      }
-    }
-
-    // 导入收藏配置
-    if (favorites && overwrite) {
-      try {
-        const favoritesService = require('./favorites');
-        favoritesService.saveFavorites(favorites);
-        const count = Object.values(favorites).reduce((sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0), 0);
-        results.favorites.success = count;
-      } catch (err) {
-        console.error('[ConfigImport] 导入收藏失败:', err);
-        results.favorites.failed++;
-      }
-    }
-
-    // 导入 Agents（多平台）
-    if (AGENT_PLATFORMS.some(platform => importAgentsByPlatform[platform]?.length > 0)) {
-      try {
-        for (const platform of AGENT_PLATFORMS) {
-          const platformAgents = importAgentsByPlatform[platform] || [];
-          if (platformAgents.length === 0) continue;
-
-          const agentsService = new AgentsService(platform);
-          const baseDir = agentsService.userAgentsDir;
-
-          for (const agent of platformAgents) {
-            const filePath = resolveAgentRelativePath(agent, platform);
-            const content = agent.fullContent || agent.content || buildAgentContent(agent);
-            const status = filePath ? writeTextFile(baseDir, filePath, content, overwrite) : 'failed';
-
-            if (status === 'success') {
-              results.agents.success++;
-            } else if (status === 'skipped') {
-              results.agents.skipped++;
-            } else {
-              results.agents.failed++;
-            }
-          }
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 Agents 失败:', err);
-      }
-    }
-
-    // 导入 Skills（多平台）
-    if (SKILL_PLATFORMS.some(platform => importSkillsByPlatform[platform]?.length > 0)) {
-      try {
-        for (const platform of SKILL_PLATFORMS) {
-          const platformSkills = importSkillsByPlatform[platform] || [];
-          if (platformSkills.length === 0) continue;
-
-          const skillService = new SkillService(platform);
-          const baseDir = skillService.installDir;
-          ensureDir(baseDir);
-
-          for (const skill of platformSkills) {
-            if (isManagedSkillBackupItem(skill)) {
-              try {
-                importManagedSkillBackupItem(skill, platform, skillService, overwrite, results);
-              } catch (err) {
-                console.error(`[ConfigImport] Failed to restore managed Skill ${skill?.directory || ''}:`, err);
-                results.skills.failed++;
-              }
-              continue;
-            }
-
-            // Legacy backups store one real directory per platform.
-            const directory = normalizeSkillBackupDirectory(skill.directory);
-            const files = decodeSkillBackupFiles(skill);
-            if (!directory || !files || files.length === 0) {
-              results.skills.failed++;
-              continue;
-            }
-
-            const status = writeSkillBackupFiles(baseDir, directory, files, { overwrite });
-            if (status === 'success') results.skills.success++;
-            else if (status === 'skipped') results.skills.skipped++;
-            else results.skills.failed++;
-          }
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 Skills 失败:', err);
-      }
-    }
-
-    // 导入 Plugins（优先使用多平台结构，兼容旧结构 plugins）
-    if (pluginsByPlatform && typeof pluginsByPlatform === 'object' && Object.keys(pluginsByPlatform).length > 0) {
-      importPluginsByPlatformSnapshot(pluginsByPlatform, plugins, overwrite, results);
-    }
-
-    // 导入旧版 Plugins 结构。新包已经通过 pluginsByPlatform 处理过，避免重复写入。
-    if (
-      (!pluginsByPlatform || Object.keys(pluginsByPlatform).length === 0) &&
-      importData.data.plugins &&
-      importData.data.plugins.length > 0
-    ) {
-      const plugins = importData.data.plugins;
-
-      try {
-        for (const plugin of plugins) {
-          try {
-            const pluginType = plugin.type || 'legacy';
-
-            // Determine target directory based on plugin type
-            let targetDir;
-            let registryPath;
-
-            if (pluginType === 'legacy') {
-              targetDir = path.join(LEGACY_PLUGINS_DIR, plugin.directory || plugin.name);
-              registryPath = LEGACY_PLUGINS_REGISTRY;
-            } else if (pluginType === 'native') {
-              // SECURITY: Never trust installPath from import data - construct it safely
-              const pluginId = plugin.id || plugin.name;
-              if (!pluginId) {
-                console.warn('[ConfigImport] Native plugin missing id/name, skipping');
-                results.plugins.failed++;
-                continue;
-              }
-              targetDir = path.join(CLAUDE_PLUGINS_DIR, pluginId);
-              registryPath = NATIVE_PLUGINS_REGISTRY;
-            } else {
-              console.warn(`[ConfigImport] Unknown plugin type: ${pluginType}`);
-              results.plugins.failed++;
-              continue;
-            }
-
-            // Check if plugin exists
-            if (fs.existsSync(targetDir)) {
-              if (!overwrite) {
-                results.plugins.skipped++;
-                continue;
-              }
-              // Remove existing plugin directory
-              fs.rmSync(targetDir, { recursive: true, force: true });
-            }
-
-            // Create plugin directory
-            ensureDir(targetDir);
-
-            // Write all plugin files from base64 content
-            const files = Array.isArray(plugin.files) ? plugin.files : [];
-            let failed = false;
-
-            for (const file of files) {
-              const filePath = resolveSafePath(targetDir, file.path);
-              if (!filePath) {
-                failed = true;
-                break;
-              }
-
-              ensureDir(path.dirname(filePath));
-
-              try {
-                if (file.encoding === SKILL_FILE_ENCODING) {
-                  fs.writeFileSync(filePath, Buffer.from(file.content || '', SKILL_FILE_ENCODING));
-                } else {
-                  fs.writeFileSync(filePath, file.content || '', file.encoding || 'utf8');
-                }
-              } catch (err) {
-                console.error(`[ConfigImport] Failed to write plugin file ${file.path}:`, err);
-                failed = true;
-                break;
-              }
-            }
-
-            if (failed || files.length === 0) {
-              results.plugins.failed++;
-              continue;
-            }
-
-            // Update appropriate registry
-            try {
-              ensureDir(path.dirname(registryPath));
-
-              if (pluginType === 'legacy') {
-                // Update legacy registry.json
-                const registry = readJsonFileSafe(registryPath) || {};
-                const pluginKey = plugin.directory || plugin.name;
-
-                if (plugin.registryEntry) {
-                  registry[pluginKey] = plugin.registryEntry;
-                } else {
-                  registry[pluginKey] = {
-                    name: plugin.name,
-                    version: plugin.version,
-                    description: plugin.description,
-                    author: plugin.author,
-                    installedAt: new Date().toISOString()
-                  };
-                }
-
-                fs.writeFileSync(registryPath, JSON.stringify(registry, null, 2), 'utf8');
-              } else if (pluginType === 'native') {
-                // Update native installed_plugins.json
-                const installedPlugins = readJsonFileSafe(registryPath) || {};
-                const pluginId = plugin.id || plugin.name;
-
-                if (plugin.registryEntry) {
-                  installedPlugins[pluginId] = {
-                    ...plugin.registryEntry,
-                    installPath: targetDir
-                  };
-                } else {
-                  installedPlugins[pluginId] = {
-                    name: plugin.name,
-                    version: plugin.version,
-                    description: plugin.description,
-                    author: plugin.author,
-                    installPath: targetDir,
-                    installedAt: new Date().toISOString()
-                  };
-                }
-
-                fs.writeFileSync(registryPath, JSON.stringify(installedPlugins, null, 2), 'utf8');
-              }
-
-              results.plugins.success++;
-            } catch (err) {
-              console.error(`[ConfigImport] Failed to update plugin registry for ${plugin.name}:`, err);
-              results.plugins.failed++;
-            }
-          } catch (err) {
-            console.error(`[ConfigImport] Failed to import plugin ${plugin.name}:`, err);
-            results.plugins.failed++;
-          }
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 Plugins 失败:', err);
-      }
-    }
-
-    // 导入 Commands（多平台）
-    if (COMMAND_PLATFORMS.some(platform => importCommandsByPlatform[platform]?.length > 0)) {
-      try {
-        for (const platform of COMMAND_PLATFORMS) {
-          const platformCommands = importCommandsByPlatform[platform] || [];
-          if (platformCommands.length === 0) continue;
-
-          const commandsService = new CommandsService(platform);
-          const baseDir = commandsService.userCommandsDir;
-
-          for (const command of platformCommands) {
-            const relativePath = resolveCommandRelativePath(command, platform);
-            const content = command.fullContent || command.content || buildCommandContent(command);
-
-            const status = relativePath ? writeTextFile(baseDir, relativePath, content, overwrite) : 'failed';
-            if (status === 'success') {
-              results.commands.success++;
-            } else if (status === 'skipped') {
-              results.commands.skipped++;
-            } else {
-              results.commands.failed++;
-            }
-          }
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 Commands 失败:', err);
-      }
-    }
-
-    // 导入 MCP Servers
-    const mcpServerList = Array.isArray(mcpServers)
-      ? mcpServers
-      : Object.values(mcpServers || {});
-
-    if (mcpServerList.length > 0 && overwrite) {
-      try {
-        const mcpService = require('./mcp-service');
-        for (const server of mcpServerList) {
-          try {
-            await mcpService.saveServer(server, { syncPlatforms: false });
-            results.mcpServers.success++;
-          } catch (err) {
-            console.error(`[ConfigImport] 导入 MCP Server 失败: ${server.name}`, err);
-            results.mcpServers.failed++;
-          }
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 MCP Servers 失败:', err);
-      }
-    }
-
-    // 导入 Markdown 文件
-    if (markdownFiles && Object.keys(markdownFiles).length > 0 && overwrite) {
-      const { PATHS } = require('../../config/paths');
-      // SECURITY: Whitelist allowed markdown files to prevent path traversal
-      const ALLOWED_MARKDOWN_FILES = new Set(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']);
-      for (const [fileName, content] of Object.entries(markdownFiles)) {
-        try {
-          if (!ALLOWED_MARKDOWN_FILES.has(fileName)) {
-            console.warn(`[ConfigImport] Skipping disallowed markdown file: ${fileName}`);
-            results.markdownFiles.failed++;
-            continue;
-          }
-          const filePath = path.join(PATHS.base, fileName);
-          fs.writeFileSync(filePath, content, 'utf8');
-          results.markdownFiles.success++;
-        } catch (err) {
-          console.error(`[ConfigImport] 导入 ${fileName} 失败:`, err);
-          results.markdownFiles.failed++;
-        }
-      }
-    }
-
-    // 导入 UI 配置
-    if (uiConfig && typeof uiConfig === 'object') {
-      try {
-        if (fs.existsSync(CC_UI_CONFIG_PATH) && !overwrite) {
-          results.uiConfig.skipped++;
-        } else {
-          const { saveUIConfig } = require('./ui-config');
-          saveUIConfig(uiConfig);
-          results.uiConfig.success++;
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 UI 配置失败:', err);
-        results.uiConfig.failed++;
-      }
-    }
-
-    // 导入 Prompts 配置
-    if (prompts && typeof prompts === 'object') {
-      try {
-        const status = writeJsonFileAbsolute(CC_PROMPTS_PATH, prompts, overwrite);
-        if (status === 'success') {
-          const promptsService = require('./prompts-service');
-          if (prompts.activePresetId && prompts.presets?.[prompts.activePresetId]) {
-            await promptsService.activatePreset(prompts.activePresetId);
-          } else if (overwrite) {
-            await promptsService.deactivatePrompt();
-          }
-          results.prompts.success++;
-        } else if (status === 'skipped') {
-          results.prompts.skipped++;
-        } else {
-          results.prompts.failed++;
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 Prompts 失败:', err);
-        results.prompts.failed++;
-      }
-    }
-
-    // 导入安全配置
-    if (security && typeof security === 'object') {
-      try {
-        const status = writeJsonFileAbsolute(CC_SECURITY_PATH, security, overwrite, { mode: 0o600 });
-        if (status === 'success') {
-          results.security.success++;
-        } else if (status === 'skipped') {
-          results.security.skipped++;
-        } else {
-          results.security.failed++;
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入安全配置失败:', err);
-        results.security.failed++;
-      }
-    }
-
-    // 导入高级配置（config.json）
-    if (appConfig && typeof appConfig === 'object') {
-      try {
-        const configFilePath = getConfigFilePath();
-        if (configFilePath && fs.existsSync(configFilePath) && !overwrite) {
-          results.appConfig.skipped++;
-        } else {
-          const { saveConfig } = require('../../config/loader');
-          saveConfig(appConfig);
-          results.appConfig.success++;
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入高级配置失败:', err);
-        results.appConfig.failed++;
-      }
-    }
-
-    // 导入各平台原生配置
-    if (nativeConfigs && typeof nativeConfigs === 'object' && Object.keys(nativeConfigs).length > 0) {
-      const nativeConfigSpecs = getNativeConfigSpecs();
-
-      for (const [platform, platformEntries] of Object.entries(nativeConfigs)) {
-        const platformSpecs = nativeConfigSpecs[platform];
-        if (!platformSpecs || !platformEntries || typeof platformEntries !== 'object') {
-          continue;
-        }
-
-        for (const [key, entry] of Object.entries(platformEntries)) {
-          const spec = platformSpecs[key];
-          if (!spec) {
-            continue;
-          }
-
-          try {
-            const status = writeNativeConfigAbsolute(spec, entry, overwrite);
-            if (status === 'success') {
-              results.nativeConfigs.success++;
-            } else if (status === 'skipped') {
-              results.nativeConfigs.skipped++;
-            } else {
-              results.nativeConfigs.failed++;
-            }
-          } catch (err) {
-            console.error(`[ConfigImport] 导入 ${platform}.${key} 原生配置失败:`, err);
-            results.nativeConfigs.failed++;
-          }
-        }
-      }
-    }
-
-    if (oauthCredentials && typeof oauthCredentials === 'object') {
-      try {
-        const status = writeJsonFileAbsolute(PATHS.oauthCredentials, oauthCredentials, overwrite, { mode: 0o600 });
-        if (status === 'success') {
-          results.oauthCredentials.success++;
-        } else if (status === 'skipped') {
-          results.oauthCredentials.skipped++;
-        } else {
-          results.oauthCredentials.failed++;
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 OAuth 凭证失败:', err);
-        results.oauthCredentials.failed++;
-      }
-    }
-
-    // 导入 Claude Hooks 配置
-    if (claudeHooks && typeof claudeHooks === 'object') {
-      let didWrite = false;
-      let didSkip = false;
-      let didFail = false;
-
-      try {
-        if (claudeHooks.uiConfig && typeof claudeHooks.uiConfig === 'object') {
-          const status = writeJsonFileAbsolute(LEGACY_UI_CONFIG_PATH, claudeHooks.uiConfig, overwrite);
-          if (status === 'success') didWrite = true;
-          else if (status === 'skipped') didSkip = true;
-          else didFail = true;
-        }
-
-        if (claudeHooks.notifyScript !== undefined && claudeHooks.notifyScript !== null) {
-          const status = writeTextFileAbsolute(LEGACY_NOTIFY_HOOK_PATH, claudeHooks.notifyScript, overwrite, { mode: 0o755 });
-          if (status === 'success') didWrite = true;
-          else if (status === 'skipped') didSkip = true;
-          else didFail = true;
-        }
-
-        if (claudeHooks.stopHook !== undefined) {
-          if (!overwrite && fs.existsSync(CLAUDE_SETTINGS_PATH)) {
-            didSkip = true;
-          } else {
-            const settings = readJsonFileSafe(CLAUDE_SETTINGS_PATH) || {};
-            settings.hooks = settings.hooks || {};
-            if (claudeHooks.stopHook) {
-              settings.hooks.Stop = claudeHooks.stopHook;
-            } else if (settings.hooks.Stop) {
-              delete settings.hooks.Stop;
-              if (Object.keys(settings.hooks).length === 0) {
-                delete settings.hooks;
-              }
-            }
-            writeJsonFileAbsolute(CLAUDE_SETTINGS_PATH, settings, true);
-            didWrite = true;
-          }
-        }
-      } catch (err) {
-        console.error('[ConfigImport] 导入 Claude Hooks 失败:', err);
-        didFail = true;
-      }
-
-      if (didFail) {
-        results.claudeHooks.failed++;
-      } else if (didWrite) {
-        results.claudeHooks.success++;
-      } else if (didSkip) {
-        results.claudeHooks.skipped++;
-      }
-    }
-
-    syncImportedChannelsToNativeConfigs(importChannelsByType, nativeConfigs, overwrite);
-
-    return {
-      success: true,
-      results,
-      message: generateImportSummary(results)
-    };
-  } catch (error) {
-    console.error('[ConfigImport] 导入配置失败:', error);
-    return {
-      success: false,
-      message: error.message,
-      results
-    };
+  } else if (stat.isSymbolicLink()) {
+    hash.update(fs.readlinkSync(target));
+  } else if (stat.isFile()) {
+    hash.update(fs.readFileSync(target));
+  } else {
+    throw new Error('不支持的文件类型');
   }
+  return hash.digest('hex');
+}
+
+function safeImportTarget(base, name) {
+  if (!base || typeof name !== 'string' || name.includes('\0')) return null;
+  const target = resolveSafePath(base, name);
+  if (!target || fs.lstatSync(base, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+  return pathHasSymlinkComponent(base, target) ? null : target;
+}
+
+// AgentsService and CommandsService create directories in their constructors.
+// Resolve user paths without instantiating either service during preview.
+function resourceRoot(platform, type) {
+  if (type === 'skills') return getNativeSkillRoot(platform);
+  const native = NATIVE_PATHS[platform];
+  if (!native) return null;
+  if (native[type]) return native[type];
+  if (platform !== 'opencode') return native.dir && path.join(native.dir, type);
+  const modern = path.join(native.config, type);
+  const legacy = path.join(native.config, type.slice(0, -1));
+  return fs.existsSync(legacy) && !fs.existsSync(modern) ? legacy : modern;
+}
+
+function validDirectoryFiles(target, files) {
+  return target && Array.isArray(files) && files.length > 0 && files.every(file =>
+    typeof file?.content === 'string' && !file.symlink && file.type !== 'symlink'
+    && (!file.encoding || Buffer.isEncoding(file.encoding)) && resolveSafePath(target, file.path));
+}
+
+function planResources(data, overwrite, add) {
+  for (const [type, platforms] of [['agents', AGENT_PLATFORMS], ['commands', COMMAND_PLATFORMS], ['skills', SKILL_PLATFORMS]]) {
+    const groups = normalizePlatformItems(data[type], data[type + 'ByPlatform'], platforms);
+    for (const [platform, items] of Object.entries(groups)) {
+      if (!items.length) continue;
+      const root = resourceRoot(platform, type);
+      for (const item of items) {
+        if (type === 'skills') {
+          const directory = normalizeSkillBackupDirectory(item.directory);
+          const managed = isManagedSkillBackupItem(item);
+          // Managed restore validates receipt ownership itself. Never traverse
+          // a link in a parent, but let it check an existing leaf link.
+          const candidate = root && resolveSafePath(root, directory);
+          const managedLink = managed && !item.nativeDirectory && candidate
+            && !pathHasSymlinkComponent(root, path.dirname(candidate));
+          const target = managedLink ? candidate : safeImportTarget(root, directory);
+          const files = decodeSkillBackupFiles(item);
+          const extra = [];
+          if (managed) {
+            extra.push(PATHS.effectiveControlManifest);
+            for (const link of item.links || []) {
+              if (!SKILL_PLATFORMS.includes(link.platform)) continue;
+              const dest = safeImportTarget(getNativeSkillRoot(link.platform), link.directory || directory);
+              if (dest && dest !== target) extra.push(dest);
+            }
+          }
+          add(type, platform, target, results => {
+            if (managed) {
+              importManagedSkillBackupItem(item, platform, new SkillService(platform), overwrite, results);
+              return 'counted';
+            }
+            return writeSkillBackupFiles(root, directory, files, { overwrite });
+          }, { extra, managedLink, invalid: !files?.length,
+            // Restoring the control record does not grant ownership of existing
+            // links. The managed importer checks the source key and each receipt.
+            exists: managedLink && !overwrite ? false : undefined,
+            reason: managed && item.scope && item.scope !== 'user' ? '仅支持用户级技能' : '' });
+          continue;
+        }
+        const agent = type === 'agents';
+        const relative = agent ? resolveAgentRelativePath(item, platform) : resolveCommandRelativePath(item, platform);
+        const target = safeImportTarget(root, relative);
+        add(type, platform, target, () => writeTextFileAbsolute(target,
+          item.fullContent || item.content || (agent ? buildAgentContent(item) : buildCommandContent(item)), overwrite));
+      }
+    }
+  }
+}
+
+function preferredOpenCodePath() {
+  const paths = getOpenCodeConfigPaths();
+  return [paths.opencodec, paths.opencode, paths.config].find(file => file && fs.existsSync(file))
+    || paths.opencode || path.join(NATIVE_PATHS.opencode.config, 'opencode.json');
+}
+
+function planPlugins(data, overwrite, add) {
+  const typed = Object.keys(data.pluginsByPlatform || {}).length > 0;
+  if (!typed) {
+    for (const plugin of data.plugins || []) {
+      const native = plugin.type === 'native';
+      const key = native ? plugin.id || plugin.name : plugin.directory || plugin.name;
+      const target = safeImportTarget(native ? CLAUDE_PLUGINS_DIR : LEGACY_PLUGINS_DIR, key);
+      const registry = native ? NATIVE_PLUGINS_REGISTRY : LEGACY_PLUGINS_REGISTRY;
+      const invalid = (plugin.type && !['legacy', 'native'].includes(plugin.type)) || !validDirectoryFiles(target, plugin.files);
+      add('plugins', 'claude', target, () => {
+        const status = writeNativeDirectoryAbsolute(target, plugin.files, overwrite);
+        if (status !== 'success') return status;
+        const entries = readJsonFileSafe(registry) || {};
+        const entry = plugin.registryEntry || {
+          name: plugin.name, version: plugin.version, description: plugin.description,
+          author: plugin.author, installedAt: new Date().toISOString()
+        };
+        entries[key] = native ? { ...entry, installPath: target } : entry;
+        return writeJsonFileAbsolute(registry, entries, true);
+      }, { invalid, extra: [registry], reason: !overwrite && readJsonFileSafe(registry)?.[key] ? '插件已登记' : '' });
+    }
+    return;
+  }
+  const groups = getPluginsByPlatformItems(data.plugins, data.pluginsByPlatform);
+  for (const [platform, plugins] of Object.entries(groups)) {
+    const snapshot = data.pluginsByPlatform[platform] || {};
+    const control = snapshot.control || {};
+    const pluginWrite = (target, run, options) => add('plugins', platform, target, run, options);
+    for (const [key, target] of [['repos', PATHS.pluginRepos?.[platform]], ['marketCache', PATHS.pluginMarketCache?.[platform]]]) {
+      const content = control[key]?.content;
+      if (target && content) pluginWrite(target, () => writeJsonFileAbsolute(target, content, overwrite));
+    }
+    const isPackage = plugin => platform === 'opencode'
+      ? plugin.type === 'opencode-package' || plugin.pluginType === 'npm'
+      : platform === 'omp' && (plugin.type === 'omp-package' || plugin.pluginType === 'package');
+    const packages = plugins.filter(isPackage);
+    if (platform === 'codex' && (control.nativeConfig || plugins.length)) {
+      pluginWrite(NATIVE_PATHS.codex.config, () => mergeCodexPluginConfig(snapshot, plugins, overwrite));
+    } else if (platform === 'opencode' && packages.length) {
+      pluginWrite(preferredOpenCodePath(), () => writeOpenCodePluginConfig(packages.map(p => p.name || p.directory).filter(Boolean), overwrite));
+    } else if (platform === 'omp' && (control.nativeSettings || packages.length)) {
+      pluginWrite(OMP_SETTINGS_PATH, () => writeOmpPluginSettings(plugins, snapshot, overwrite));
+    }
+    for (const plugin of plugins) {
+      if (isPackage(plugin)) continue;
+      const root = { claude: plugin.type === 'legacy' ? LEGACY_PLUGINS_DIR : CLAUDE_PLUGINS_DIR,
+        codex: CODEX_PLUGINS_CACHE_DIR, opencode: getOpenCodePluginsDir(), omp: OMP_EXTENSIONS_DIR }[platform];
+      const dir = root && resolvePluginImportDir(root, plugin);
+      const target = dir && safeImportTarget(root, path.relative(root, dir));
+      pluginWrite(target, () => importPluginToDirectory(platform, plugin, root, overwrite), {
+        invalid: !validDirectoryFiles(target, plugin.files),
+        extra: platform === 'claude' && overwrite ? [NATIVE_PLUGINS_REGISTRY, CLAUDE_SETTINGS_PATH] : []
+      });
+    }
+  }
+}
+
+function planChannels(data, overwrite, add) {
+  const drivers = { claude: channelsService, codex: codexChannelsService, gemini: geminiChannelsService,
+    opencode: opencodeChannelsService, omp: ompChannelsService };
+  for (const [platform, driver] of Object.entries(drivers)) {
+    const source = data.channelsByType?.[platform] ?? (platform === 'claude' ? data.channels : []);
+    if (!source?.length) continue;
+    const file = PATHS.channels?.[platform];
+    // Some drivers initialize channel storage from native settings when listing.
+    const stored = file ? readJsonFileSafe(file) : readDriverChannels(driver);
+    const current = Array.isArray(stored) ? stored : stored?.channels || [];
+    const target = file || path.join(PATHS.base, 'storage', 'channels', platform + '.json');
+    const matches = (a, b) => (b.id && a.id === b.id)
+      || (['codex', 'opencode', 'omp'].includes(platform) && b.providerKey && a.providerKey === b.providerKey)
+      || (platform === 'gemini' && b.name && a.name === b.name)
+      || (['omp', 'opencode'].includes(platform) && b.name && b.baseUrl && a.name === b.name && a.baseUrl === b.baseUrl);
+    const selected = [];
+    const written = [];
+    for (const item of source) {
+      const existing = current.find(c => matches(c, item));
+      const planned = add('channels', platform, target, () => {
+        const result = existing ? driver.update(existing.id, { ...item, id: existing.id }) : driver.create(item);
+        if (result?.success === false || (result?.status && result.status !== 'ok')) return 'failed';
+        written.push(item);
+        return 'success';
+      }, { exists: Boolean(existing), reason: selected.some(c => matches(c, item)) ? '包内重复渠道' : '' });
+      if (planned) selected.push(item);
+    }
+    if (!selected.length || !overwrite) continue;
+    if (platform === 'omp') {
+      if (typeof driver.syncManagedProviderExtension === 'function') {
+        add('channels', platform, OMP_EXTENSIONS_DIR, () => {
+          if (!written.length) return 'skipped';
+          driver.syncManagedProviderExtension();
+        });
+      }
+      continue;
+    }
+    if (Object.keys(data.nativeConfigs?.[platform] || {}).length) continue;
+    const native = NATIVE_PATHS[platform];
+    const dest = { claude: CLAUDE_SETTINGS_PATH, codex: native.config, gemini: native.env,
+      opencode: preferredOpenCodePath() }[platform];
+    add('nativeConfigs', platform, dest, () => {
+      if (!written.length) return 'skipped';
+      if (platform === 'codex') driver.writeMultiChannelConfig(written);
+      else if (platform === 'opencode') return writeJsonFileAbsolute(dest, buildOpenCodeNativeConfig(written), true);
+      else {
+        const channel = findMatchingPersistedChannel(readDriverChannels(driver), pickPrimaryChannel(written), [
+          (a, b) => a.name === b.name && a.baseUrl === b.baseUrl
+        ]);
+        if (!channel?.id) return 'skipped';
+        driver.applyNativeConfig(channel.id);
+      }
+    }, { extra: platform === 'codex' ? [native.auth] : [] });
+  }
+}
+
+function describeDifference(target, proposed, merge) {
+  const { isDeepStrictEqual } = require('node:util');
+  if (typeof proposed === 'string') {
+    const before = fs.readFileSync(target, 'utf8');
+    if (before === proposed) return { same: true };
+    return { diff: `文本长度 ${before.length} → ${proposed.length}（内容已隐藏）` };
+  }
+  const before = readJsonFileSafe(target);
+  if (!before || typeof before !== 'object' || !proposed || typeof proposed !== 'object') return {};
+  let added = 0;
+  let changed = 0;
+  for (const key of Object.keys(proposed)) {
+    if (!Object.hasOwn(before, key)) added++;
+    else if (!isDeepStrictEqual(before[key], proposed[key])) changed++;
+  }
+  const removed = merge ? 0 : Object.keys(before).filter(key => !Object.hasOwn(proposed, key)).length;
+  return {
+    same: added + changed + removed === 0,
+    diff: `新增 ${added} · 修改 ${changed} · 移除 ${removed} 个字段（值已隐藏）`
+  };
+}
+
+function buildImportPlan(payload, overwrite) {
+  const data = payload?.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('无效的导入数据格式');
+  const operations = [];
+  const changes = [];
+  const states = new Map();
+  const targets = new Set();
+  function add(type, platform, target, run, options = {}) {
+    const paths = [target, ...(options.extra || [])].filter(Boolean);
+    const invalid = Boolean(options.invalid || !target || paths.some(file =>
+      !(options.managedLink && file === target) && fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()));
+    if (!invalid) {
+      for (const file of paths) if (!states.has(file)) states.set(file, targetDigest(file));
+    }
+    const exists = options.exists ?? Boolean(states.get(target));
+    const comparison = !invalid && exists && !targets.has(target) && options.proposed !== undefined
+      ? describeDifference(target, options.proposed, options.merge)
+      : {};
+    const reason = invalid ? '无效或不安全的配置目标' : options.reason
+      || (comparison.same ? '内容相同' : exists && !overwrite ? '已存在，未授权覆盖' : '');
+    const action = reason ? 'skip' : exists ? 'modify' : 'create';
+    changes.push({ type, platform, scope: 'user', path: target || '—', action, reason,
+      diff: reason || comparison.diff || (exists ? '更新已有配置（内容已隐藏）' : '新增配置（内容已隐藏）'),
+      relatedPaths: paths.slice(1) });
+    operations.push({ type, action, run, invalid });
+    if (!reason) for (const file of paths) targets.add(file);
+    return !reason;
+  }
+  const configPath = name => path.join(PATHS.config, name + '.json');
+  for (const template of data.configTemplates || []) {
+    const existing = configTemplatesService.getTemplateById(template.id);
+    add('configTemplates', 'ctx', configPath('config-templates'), () => {
+      if (existing) configTemplatesService.updateCustomTemplate(template.id, template);
+      else configTemplatesService.createCustomTemplate({ ...template, isBuiltin: false, importedAt: new Date().toISOString() });
+    }, { exists: Boolean(existing), reason: existing?.isBuiltin ? '内置模板不可替换' : '' });
+  }
+  planChannels(data, overwrite, add);
+  if (data.workspaces) add('workspaces', 'ctx', PATHS.workspaces || configPath('workspaces'), () => {
+    require('./workspace-service').saveWorkspaces(data.workspaces);
+  });
+  if (data.favorites) add('favorites', 'ctx', PATHS.favorites || configPath('favorites'), () => {
+    require('./favorites').saveFavorites(data.favorites);
+  });
+  planResources(data, overwrite, add);
+  planPlugins(data, overwrite, add);
+  for (const server of Object.values(data.mcpServers || {})) {
+    add('mcpServers', 'ctx', PATHS.mcpServers || configPath('mcp-servers'), async () => {
+      await require('./mcp-service').saveServer(server, { syncPlatforms: false });
+    });
+  }
+  for (const [name, content] of Object.entries(data.markdownFiles || {})) {
+    const target = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'].includes(name) ? path.join(PATHS.base, name) : null;
+    add('markdownFiles', 'ctx', target, () => writeTextFileAbsolute(target, content, overwrite), { proposed: content });
+  }
+  const hooks = data.claudeHooks || {};
+  const ui = data.uiConfig || hooks.uiConfig;
+  if (ui) add('uiConfig', 'ctx', CC_UI_CONFIG_PATH, () => { require('./ui-config').saveUIConfig(ui); },
+    { proposed: ui, merge: true });
+  if (data.prompts) {
+    const prompts = data.prompts;
+    add('prompts', 'ctx', CC_PROMPTS_PATH, async () => {
+      const status = writeJsonFileAbsolute(CC_PROMPTS_PATH, prompts, overwrite);
+      if (status !== 'success' || !overwrite) return status;
+      const service = require('./prompts-service');
+      if (prompts.activePresetId && prompts.presets?.[prompts.activePresetId]) await service.activatePreset(prompts.activePresetId);
+      else await service.deactivatePrompt();
+    }, { extra: overwrite ? Object.values(NATIVE_PATHS).map(p => p.prompt).filter(Boolean) : [] });
+  }
+  for (const [type, target] of [['security', CC_SECURITY_PATH], ['oauthCredentials', PATHS.oauthCredentials]]) {
+    if (data[type]) add(type, 'ctx', target, () => writeJsonFileAbsolute(target, data[type], overwrite, { mode: 0o600 }),
+      { proposed: data[type] });
+  }
+  if (data.appConfig) add('appConfig', 'ctx', getConfigFilePath(), () => { require('../../config/loader').saveConfig(data.appConfig); });
+  const specs = getNativeConfigSpecs();
+  for (const [platform, entries] of Object.entries(data.nativeConfigs || {})) {
+    for (const [key, entry] of Object.entries(entries || {})) {
+      const spec = Object.hasOwn(specs, platform) && Object.hasOwn(specs[platform], key) && specs[platform][key];
+      const dir = spec?.format === 'directory';
+      add('nativeConfigs', spec ? platform : 'unknown', spec?.path, () => writeNativeConfigAbsolute(spec, entry, overwrite), {
+        invalid: dir ? entry?.content !== undefined || !validDirectoryFiles(spec.path, entry?.files) : entry?.content == null,
+        proposed: !dir && spec?.format !== 'yaml' ? entry?.content : undefined
+      });
+    }
+  }
+  if (hooks.notifyScript != null) add('claudeHooks', 'claude', LEGACY_NOTIFY_HOOK_PATH,
+    () => writeTextFileAbsolute(LEGACY_NOTIFY_HOOK_PATH, hooks.notifyScript, overwrite, { mode: 0o700 }));
+  if (hooks.stopHook !== undefined && !data.nativeConfigs?.claude?.settings) {
+    add('claudeHooks', 'claude', CLAUDE_SETTINGS_PATH, () => {
+      const settings = readJsonFileSafe(CLAUDE_SETTINGS_PATH) || {};
+      settings.hooks ||= {};
+      if (hooks.stopHook) settings.hooks.Stop = hooks.stopHook;
+      else delete settings.hooks.Stop;
+      return writeJsonFileAbsolute(CLAUDE_SETTINGS_PATH, settings, overwrite);
+    });
+  }
+  const fingerprint = crypto.createHmac('sha256', PLAN_KEY).update(JSON.stringify(payload))
+    .update(JSON.stringify([overwrite, changes, [...states]])).digest('hex');
+  const summary = { fingerprint, changes, overwrite,
+    rollback: '写入前在本机保留原件，需手动恢复。配置迁移不是单次撤销。' };
+  return { operations, summary, targets: [...targets], states };
+}
+
+function previewImport(payload, options = {}) {
+  return buildImportPlan(payload, options.overwrite === true).summary;
+}
+
+function prepareImportBackup(plan) {
+  const root = path.join(PATHS.storage || path.join(PATHS.base, 'storage'), 'backups', 'config-import');
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const backupPath = fs.mkdtempSync(path.join(root, 'import-'));
+  fs.chmodSync(backupPath, 0o700);
+  const targets = plan.targets.map((target, index) => ({
+    target, original: plan.states.get(target) ? String(index) : null,
+    before: plan.states.get(target)
+  }));
+  function record(status) {
+    writeJsonFileAbsolute(path.join(backupPath, 'manifest.json'), {
+      status, fingerprint: plan.summary.fingerprint, targets
+    }, true, { mode: 0o600 });
+  }
+  record('preparing');
+  for (const entry of targets) {
+    if (entry.original) {
+      const copy = path.join(backupPath, entry.original);
+      fs.cpSync(entry.target, copy, { recursive: true, verbatimSymlinks: true });
+      if (targetDigest(copy) !== entry.before) throw new Error('备份校验失败');
+    } else if (targetDigest(entry.target) !== null) {
+      throw new Error('目标已变化');
+    }
+  }
+  record('applying');
+  return { backupPath, finish(status) {
+    for (const entry of targets) entry.after = targetDigest(entry.target);
+    record(status);
+  } };
+}
+
+// Imports can share stores and native paths. Recompute the plan inside the
+// serialized section so a queued confirmation cannot use an obsolete preview.
+let importQueue = Promise.resolve();
+function importConfigs(payload, options = {}) {
+  const result = importQueue.then(() => applyImport(payload, options));
+  importQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function applyImport(payload, options) {
+  const results = Object.fromEntries(IMPORT_TYPES.map(type => [type, { success: 0, skipped: 0, failed: 0 }]));
+  let plan;
+  try {
+    plan = buildImportPlan(payload, options.overwrite === true);
+  } catch {
+    return { success: false, results, message: '无效的导入数据格式或目标不可读取' };
+  }
+  if (options.fingerprint !== undefined && options.fingerprint !== plan.summary.fingerprint) {
+    return { success: false, code: 'STALE_PLAN', results, message: '配置或目标已变化，请重新预览' };
+  }
+  let backup;
+  try {
+    if (plan.targets.length) backup = prepareImportBackup(plan);
+  } catch {
+    return { success: false, results, message: '无法安全备份现有配置，未执行导入。请检查权限和磁盘空间后重新预览。' };
+  }
+  for (const { type, action, invalid, run } of plan.operations) {
+    if (action === 'skip') {
+      results[type][invalid ? 'failed' : 'skipped']++;
+      continue;
+    }
+    try {
+      const status = await run(results);
+      if (status !== 'counted') results[type][status || 'success']++;
+    } catch {
+      results[type].failed++;
+    }
+  }
+  const partial = Object.values(results).some(result => result.failed > 0);
+  try {
+    backup?.finish(partial ? 'needs-review' : 'completed');
+  } catch {
+    return { success: false, results, backupPath: backup.backupPath, message: '导入后验证失败，请检查本机备份并手动恢复' };
+  }
+  return { success: true, partial, results, backupPath: backup?.backupPath, message: generateImportSummary(results) };
 }
 
 /**
@@ -3746,6 +3337,7 @@ function generateImportSummary(results) {
 module.exports = {
   exportAllConfigs,
   exportAllConfigsZip,
+  previewImport,
   importConfigs,
   exportPlatformSnapshots,
   getPlatformKeysForType

@@ -38,9 +38,10 @@
           写入配置
         </n-button>
         <n-button
+          v-if="testFn"
           size="tiny"
           :loading="testing"
-          @click="runTest"
+          @click="confirmTest"
         >
           <template #icon>
             <n-icon><SpeedometerOutline /></n-icon>
@@ -146,6 +147,8 @@
 import { computed, ref } from 'vue'
 import { NButton, NIcon, NTag, NText, NSwitch } from 'naive-ui'
 import { ChevronDownOutline, OpenOutline, SpeedometerOutline, CheckmarkCircleOutline, CloseCircleOutline, CloseOutline } from '@vicons/ionicons5'
+import { dialog } from '../../utils/message'
+import { networkOrigin } from '../../composables/useProxyControl'
 
 const props = defineProps({
   channel: {
@@ -207,6 +210,16 @@ const balanceTitle = computed(() => {
   }
   return parts.join(' · ')
 })
+
+function confirmTest() {
+  dialog.warning({
+    title: `测试「${props.channel.name}」连接？`,
+    content: `将使用渠道凭证向 ${networkOrigin(props.channel.baseUrl)} 发送测试请求，可能产生费用。`,
+    positiveText: '发送测试请求',
+    negativeText: '取消',
+    onPositiveClick: runTest
+  })
+}
 
 async function runTest() {
   if (!props.testFn) return
@@ -602,6 +615,7 @@ async function runTest() {
 @media (max-width: 480px) {
   .channel-header {
     padding: 4px 6px;
+    flex-wrap: wrap;
   }
 
   .channel-info {
@@ -610,6 +624,7 @@ async function runTest() {
 
   .channel-actions {
     gap: 4px;
+    flex-wrap: wrap;
   }
 
   .channel-actions :deep(.n-button) {

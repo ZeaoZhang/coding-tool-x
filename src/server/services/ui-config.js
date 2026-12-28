@@ -12,6 +12,7 @@ const UI_CONFIG_FILE = PATHS.uiConfig;
 const OPTIONAL_UI_CONFIG_FIELDS = ['remoteNotifications', 'claudeNotificationDisabledByUser'];
 
 const DEFAULT_UI_CONFIG = {
+  startPage: 'workbench',
   theme: 'light',
   panelVisibility: {
     showChannels: true,
@@ -43,6 +44,17 @@ const DEFAULT_UI_CONFIG = {
   },
   enabledCliPlatforms: DEFAULT_ENABLED_CLI_PLATFORMS
 };
+
+// Notification hooks share the file, but only display fields belong to the UI API.
+const displayKeys = Object.keys(DEFAULT_UI_CONFIG);
+
+function displayPreferences(config) {
+  const preferences = {};
+  for (const key of displayKeys) {
+    if (Object.prototype.hasOwnProperty.call(config, key)) preferences[key] = config[key];
+  }
+  return preferences;
+}
 
 let uiConfigCache = null;
 let cacheInitialized = false;
@@ -87,6 +99,8 @@ function normalizeUIConfig(config = {}) {
   const enabledCliPlatforms = migrateLegacyCliConfig(migrationInput);
 
   const normalized = {
+    // A saved layout predates the workbench unless it explicitly opted in.
+    startPage: source.startPage === 'workbench' ? 'workbench' : 'monitor',
     theme: source.theme || DEFAULT_UI_CONFIG.theme,
     panelVisibility: { ...DEFAULT_UI_CONFIG.panelVisibility, ...(source.panelVisibility || {}) },
     channelBalance: { ...DEFAULT_UI_CONFIG.channelBalance, ...(source.channelBalance || {}) },
@@ -108,7 +122,7 @@ function writeCanonicalConfig(config) {
     `.${path.basename(UI_CONFIG_FILE)}.${process.pid}.${Date.now()}.tmp`
   );
   try {
-    fs.writeFileSync(temporaryFile, JSON.stringify(config, null, 2), 'utf8');
+    fs.writeFileSync(temporaryFile, JSON.stringify(config, null, 2), { mode: 0o600 });
     fs.renameSync(temporaryFile, UI_CONFIG_FILE);
   } catch (error) {
     try { fs.unlinkSync(temporaryFile); } catch { /* best effort cleanup */ }
@@ -119,7 +133,15 @@ function writeCanonicalConfig(config) {
 function readUIConfigFromFile() {
   ensureConfigDir();
 
-  if (!fs.existsSync(UI_CONFIG_FILE)) return clone(DEFAULT_UI_CONFIG);
+  if (!fs.existsSync(UI_CONFIG_FILE)) {
+    const config = clone(DEFAULT_UI_CONFIG);
+    const priorSettings = [PATHS.favorites, PATHS.workspaces, PATHS.effectiveControlManifest,
+      ...Object.values(PATHS.activeChannel || {})];
+    if (priorSettings.some(file => file && fs.existsSync(file))) {
+      config.startPage = 'monitor';
+    }
+    return config;
+  }
 
   let data;
   try {
@@ -161,6 +183,11 @@ function initializeCache() {
   installConfigWatcher();
 }
 
+function invalidateUIConfigCache() {
+  cacheInitialized = false;
+  uiConfigCache = null;
+}
+
 function loadUIConfig() {
   if (!cacheInitialized) initializeCache();
   return clone(uiConfigCache);
@@ -168,7 +195,8 @@ function loadUIConfig() {
 
 function saveUIConfig(config) {
   try {
-    const currentConfig = loadUIConfig();
+    // The notification editor can replace the file before fs.watchFile fires.
+    const currentConfig = readUIConfigFromFile();
     const source = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
     const normalizedConfig = normalizeUIConfig({ ...currentConfig, ...source });
     writeCanonicalConfig(normalizedConfig);
@@ -183,19 +211,19 @@ function saveUIConfig(config) {
 }
 
 function updateUIConfig(key, value) {
-  const config = loadUIConfig();
-  config[key] = value;
-  return saveUIConfig(config);
+  return saveUIConfig({ [key]: value });
 }
 
 function updateNestedUIConfig(parentKey, childKey, value) {
   const config = loadUIConfig();
   if (!config[parentKey] || typeof config[parentKey] !== 'object') config[parentKey] = {};
   config[parentKey][childKey] = value;
-  return saveUIConfig(config);
+  return saveUIConfig({ [parentKey]: config[parentKey] });
 }
 
 module.exports = {
+  displayPreferences,
+  invalidateUIConfigCache,
   loadUIConfig,
   saveUIConfig,
   updateUIConfig,

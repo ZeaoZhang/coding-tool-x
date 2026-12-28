@@ -3,15 +3,16 @@
       <!-- Fixed Header -->
       <div class="header">
         <div class="header-text">
-          <n-h2 style="margin: 0;">我的项目</n-h2>
+          <n-h2 style="margin: 0;">{{ platformStore.get(currentChannel)?.label || currentChannel }} 项目</n-h2>
           <n-text depth="3">选择一个项目查看会话，拖拽可调整顺序</n-text>
         </div>
         <n-space>
+          <n-button @click="scopedSearch.open()">搜索当前平台 · ⌘ / Ctrl K</n-button>
           <n-button type="primary" size="medium" @click="handleNewProjectCommand">
             <template #icon>
-              <n-icon><AddOutline /></n-icon>
+              <n-icon><CopyOutline /></n-icon>
             </template>
-            新建项目
+            复制启动命令
           </n-button>
           <n-input
             v-model:value="searchQuery"
@@ -36,6 +37,8 @@
           style="margin-bottom: 16px;"
         >
           {{ store.projectsMeta?.error || '当前显示的是上一次可用结果，后台正在尝试刷新。' }}
+          <span v-if="store.projectsMeta?.generatedAt">缓存更新于 {{ new Date(store.projectsMeta.generatedAt).toLocaleString('zh-CN') }}</span>
+          <n-button text @click="reload">重试</n-button>
         </n-alert>
         <!-- Loading -->
         <div v-if="store.loading && store.projects.length === 0 && !store.projectsPending" class="loading-container">
@@ -57,6 +60,7 @@
       <!-- Error -->
       <n-alert v-else-if="store.error && store.projects.length === 0" type="error" title="加载失败" style="margin-top: 20px;">
         {{ store.error }}
+        <n-button text @click="reload">重试</n-button>
       </n-alert>
 
       <!-- Projects Grid with Draggable (only when not searching) -->
@@ -74,6 +78,8 @@
       <template #item="{ element }">
         <ProjectCard
           :project="element"
+          tabindex="0"
+          @keydown.enter.self="handleProjectClick(element.name)"
           @click="handleProjectClick(element.name)"
           @delete="handleDeleteProject"
         />
@@ -86,6 +92,8 @@
           v-for="project in filteredProjects"
           :key="project.name"
           :project="project"
+          tabindex="0"
+          @keydown.enter.self="handleProjectClick(project.name)"
           @click="handleProjectClick(project.name)"
           @delete="handleDeleteProject"
         />
@@ -94,100 +102,33 @@
       <!-- Empty State -->
       <n-empty
         v-if="!store.loading && !store.error && !store.projectsPending && ((!searchQuery && store.projects.length === 0) || (searchQuery && filteredProjects.length === 0))"
-        :description="searchQuery ? '没有匹配的项目' : '没有找到项目'"
+        :description="searchQuery ? '没有匹配的项目' : `在项目目录运行 ${getChannelBaseCommand(currentChannel)}，完成一次会话后重新扫描。`"
         style="margin-top: 60px;"
       >
         <template #icon>
           <n-icon><FolderOpenOutline /></n-icon>
         </template>
+        <template #extra>
+          <n-button v-if="searchQuery" @click="searchQuery = ''">清除筛选</n-button>
+          <n-button v-else @click="reload">重新扫描</n-button>
+        </template>
       </n-empty>
     </div>
 
-    <!-- Global Search Shortcut Hint -->
-    <div class="search-hint">
-      <n-text depth="3" style="font-size: 12px;">
-        <kbd>Cmd</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd> 全局搜索
-      </n-text>
-    </div>
-
-    <!-- Global Search Modal -->
-    <n-modal
-      v-model:show="showGlobalSearch"
-      preset="card"
-      title="全局搜索"
-      style="width: 800px; max-width: 90vw;"
-      :style="{ marginTop: '80px' }"
-    >
-      <div style="margin-bottom: 16px;">
-        <n-input
-          ref="globalSearchInputRef"
-          v-model:value="globalSearchQuery"
-          placeholder="搜索所有项目的对话内容..."
-          clearable
-          @keyup.enter="handleGlobalSearch"
-          :disabled="globalSearching"
-        >
-          <template #prefix>
-            <n-icon><SearchOutline /></n-icon>
-          </template>
-          <template #suffix>
-            <n-button text @click="handleGlobalSearch" :disabled="!globalSearchQuery || globalSearching" :loading="globalSearching">
-              搜索
-            </n-button>
-          </template>
-        </n-input>
-      </div>
-
-      <div v-if="globalSearchResults" style="max-height: 60vh; overflow-y: auto;">
-        <n-alert type="info" style="margin-bottom: 16px;">
-          关键词 "{{ globalSearchResults.keyword }}" 共找到 {{ globalSearchResults.totalMatches }} 处匹配
-        </n-alert>
-
-        <div v-for="session in globalSearchResults.sessions" :key="`${session.projectName}-${session.sessionId}`" class="search-result-item">
-          <div class="search-result-header">
-            <div class="search-result-title">
-              <n-text strong style="font-size: 15px; font-weight: 700;">
-                {{ session.projectDisplayName }}
-              </n-text>
-              <n-text depth="2" style="margin: 0 8px;">·</n-text>
-              <n-text strong>
-                {{ session.alias ? `${session.alias} (${session.sessionId.substring(0, 8)})` : session.sessionId.substring(0, 8) }}
-              </n-text>
-              <n-tag size="small" :bordered="false">{{ session.matchCount }} 个匹配</n-tag>
-            </div>
-            <n-button size="small" type="primary" @click="handleLaunchTerminalFromGlobal(session.projectName, session.sessionId)">
-              <template #icon>
-                <n-icon><TerminalOutline /></n-icon>
-              </template>
-              使用对话
-            </n-button>
-          </div>
-          <div v-for="(match, idx) in session.matches" :key="idx" class="search-match">
-            <n-tag size="tiny" :type="match.role === 'user' ? 'info' : 'success'" :bordered="false">
-              {{ match.role === 'user' ? '用户' : '助手' }}
-            </n-tag>
-            <n-text depth="3" class="search-match-text" v-html="highlightKeyword(match.context, globalSearchResults.keyword)"></n-text>
-          </div>
-        </div>
-
-        <n-empty v-if="globalSearchResults.sessions.length === 0" description="没有找到匹配的内容" />
-      </div>
-    </n-modal>
-
-    <!-- Create Project Dialog (Removed) -->
+    <ScopedSessionSearch ref="scopedSearch" :platform="currentChannel" :query="searchQuery" />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { NH2, NText, NSpin, NAlert, NEmpty, NIcon, NInput, NModal, NButton, NTag, NSpace } from 'naive-ui'
-import { FolderOpenOutline, SearchOutline, TerminalOutline, AddOutline } from '@vicons/ionicons5'
+import { NH2, NText, NSpin, NAlert, NEmpty, NIcon, NInput, NButton, NSpace } from 'naive-ui'
+import { FolderOpenOutline, SearchOutline, CopyOutline } from '@vicons/ionicons5'
 import draggable from 'vuedraggable'
 import { useSessionsStore } from '../stores/sessions'
 import ProjectCard from '../components/ProjectCard.vue'
 import message, { dialog } from '../utils/message'
-import { searchSessionsGlobally, copySessionLaunchCommand } from '../api/sessions'
+import ScopedSessionSearch from '../components/workbench/ScopedSessionSearch.vue'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { getRoutePlatform } from '../config/platformCatalog'
 import { usePlatformStore } from '../stores/platforms'
@@ -209,12 +150,10 @@ const orderedProjects = ref([])
 // Content element ref for scroll preservation
 const contentEl = ref(null)
 
-// Global search
-const showGlobalSearch = ref(false)
-const globalSearchQuery = ref('')
-const globalSearchResults = ref(null)
-const globalSearching = ref(false)
-const globalSearchInputRef = ref(null)
+const scopedSearch = ref(null)
+function reload() {
+  store.fetchProjects({ force: true })
+}
 
 // Filtered projects based on search (only used when searching)
 const filteredProjects = computed(() => {
@@ -230,7 +169,7 @@ const filteredProjects = computed(() => {
 // Sync with store
 watch(() => store.projects, (newProjects) => {
   orderedProjects.value = [...newProjects]
-})
+}, { immediate: true })
 
 function handleProjectClick(projectName) {
   router.push({
@@ -251,9 +190,9 @@ function handleDeleteProject(project) {
   const sessionCount = project.sessionCount || 0
 
   dialog.warning({
-    title: '删除项目',
+    title: '永久删除项目会话',
     content: `确定要删除项目 "${projectPath}" 吗？\n\n当前项目包含 ${sessionCount} 个会话，删除后所有会话数据将无法恢复！`,
-    positiveText: '确定删除',
+    positiveText: '永久删除',
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
@@ -285,82 +224,13 @@ async function handleNewProjectCommand() {
   }
 }
 
-// 全局搜索相关函数
-async function handleGlobalSearch() {
-  if (!globalSearchQuery.value) return
-
-  globalSearching.value = true
-  try {
-    const data = await searchSessionsGlobally(globalSearchQuery.value, 35, currentChannel.value)
-    globalSearchResults.value = data
-  } catch (err) {
-    message.error('搜索失败: ' + err.message)
-  } finally {
-    globalSearching.value = false
-  }
-}
-
-async function handleLaunchTerminalFromGlobal(projectName, sessionId) {
-  try {
-    const { copyResult } = await copySessionLaunchCommand(projectName, sessionId, currentChannel.value)
-    if (copyResult?.method === 'manual') {
-      message.warning('自动复制失败，已弹出手动复制框')
-    } else {
-      message.success('启动命令已复制到剪贴板')
-    }
-    showGlobalSearch.value = false
-  } catch (err) {
-    message.error('复制失败: ' + err.message)
-  }
-}
-
-// 高亮关键字
-function highlightKeyword(text, keyword) {
-  if (!keyword || !text) return text
-  const regex = new RegExp(`(${keyword})`, 'gi')
-  return text.replace(regex, '<mark style="background-color: #ffd700; padding: 2px 4px; border-radius: 2px; font-weight: 600;">$1</mark>')
-}
-
-// 快捷键监听
-function handleKeyDown(e) {
-  // Command/Ctrl + K
-  if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-    e.preventDefault()
-    showGlobalSearch.value = true
-    // 等待弹窗打开后聚焦输入框
-    nextTick(() => {
-      globalSearchInputRef.value?.focus()
-    })
-  }
-}
-
-// 监听弹窗关闭，清空搜索结果
-watch(showGlobalSearch, (newVal) => {
-  if (!newVal) {
-    globalSearchQuery.value = ''
-    globalSearchResults.value = null
-  }
-})
-
 // 监听 channel 变化
 watch(currentChannel, (newChannel) => {
+  searchQuery.value = ''
   store.setChannel(newChannel)
   store.fetchProjects()
 }, { immediate: true })
 
-onMounted(() => {
-  // 【暂时移除】添加事件监听 - 每次切换回来就刷新，体验不好
-  // document.addEventListener('visibilitychange', handleVisibilityChange)
-  // window.addEventListener('focus', handleWindowFocus)
-  document.addEventListener('keydown', handleKeyDown)
-})
-
-onUnmounted(() => {
-  // 【暂时移除】清理事件监听
-  // document.removeEventListener('visibilitychange', handleVisibilityChange)
-  // window.removeEventListener('focus', handleWindowFocus)
-  document.removeEventListener('keydown', handleKeyDown)
-})
 </script>
 
 <style scoped>
@@ -480,93 +350,9 @@ onUnmounted(() => {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25) !important;
 }
 
-/* 全局搜索快捷键提示 */
-.search-hint {
-  position: fixed;
-  bottom: 24px;
-  left: 24px;
-  padding: 10px 14px;
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid var(--border-primary);
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-  z-index: 10;
-  backdrop-filter: blur(10px);
-  opacity: 0.8;
-  transition: all 0.2s ease;
+@media (max-width: 1080px) {
+  .header { flex-direction: column; padding: 16px; gap: 12px; }
+  .search-input { max-width: calc(100vw - 64px); }
 }
-
-[data-theme="dark"] .search-hint {
-  background: rgba(30, 41, 59, 0.95);
-  border: 1px solid rgba(71, 85, 105, 0.6);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-}
-
-.search-hint:hover {
-  opacity: 1;
-  transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
-}
-
-[data-theme="dark"] .search-hint:hover {
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-}
-
-.search-hint kbd {
-  display: inline-block;
-  padding: 4px 8px;
-  font-family: 'SF Mono', Monaco, monospace;
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 600;
-  color: var(--text-secondary);
-  background: var(--bg-primary);
-  border: 1px solid var(--border-secondary);
-  border-radius: 4px;
-  box-shadow: 0 2px 0 var(--border-primary), 0 1px 3px rgba(0, 0, 0, 0.1);
-}
-
-[data-theme="dark"] .search-hint kbd {
-  background: rgba(51, 65, 85, 0.6);
-  border: 1px solid rgba(71, 85, 105, 0.8);
-  box-shadow: 0 2px 0 rgba(30, 41, 59, 0.8), 0 1px 4px rgba(0, 0, 0, 0.4);
-  color: #e2e8f0;
-}
-
-/* 搜索结果样式 */
-.search-result-item {
-  margin-bottom: 16px;
-  padding: 12px;
-  border: 1px solid var(--border-primary);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-}
-
-.search-result-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.search-result-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.search-match {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 6px;
-  background: var(--bg-secondary);
-  border-radius: 4px;
-}
-
-.search-match-text {
-  flex: 1;
-  line-height: 1.6;
-}
+.projects-grid :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 </style>

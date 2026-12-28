@@ -15,6 +15,10 @@ beforeEach(() => {
       filename: 'ctx-config.zip',
       data: Buffer.from('zip-binary')
     })),
+    previewImport: vi.fn(() => ({
+      fingerprint: 'preview-1',
+      changes: [{ type: 'uiConfig', action: 'modify', path: 'ui-config.json' }]
+    })),
     importConfigs: vi.fn(async (data, options) => ({
       success: true,
       imported: true,
@@ -145,6 +149,20 @@ describe('config export api export routes', () => {
     expect(res.headers['content-disposition']).toContain('ctx-config.zip');
     expect(configExportService.exportAllConfigsZip).toHaveBeenCalled();
   });
+  test('query strings never unlock secrets; only a confirmed POST can download a sensitive archive', async () => {
+    const app = request(buildApp());
+    const ordinary = await app.get('/?format=zip&includeSensitive=true&confirmSensitive=true');
+    expect(ordinary.status).toBe(200);
+    expect(configExportService.exportAllConfigsZip).toHaveBeenCalledWith({ includeSensitive: false });
+    const rejected = await app.post('/sensitive', { format: 'zip', confirmSensitive: 'true' });
+    expect(rejected.status).toBe(400);
+    expect(configExportService.exportAllConfigsZip).toHaveBeenCalledTimes(1);
+    const full = await app.post('/sensitive', { format: 'json', confirmSensitive: true });
+    expect(full.status).toBe(200);
+    expect(full.headers['cache-control']).toContain('no-store');
+    expect(full.headers['content-disposition']).toContain('sensitive');
+    expect(configExportService.exportAllConfigs).toHaveBeenCalledWith({ includeSensitive: true, confirmSensitive: true });
+  });
 });
 
 describe('config export api import routes', () => {
@@ -157,23 +175,44 @@ describe('config export api import routes', () => {
 
   test('imports plain JSON payload', async () => {
     const payload = { version: '1.0.0', data: { channels: [] } };
-    const res = await request(buildApp()).post('/import', { data: payload, overwrite: true });
+    const res = await request(buildApp()).post('/import', { data: payload, overwrite: true, fingerprint: 'preview-1' });
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(configExportService.importConfigs).toHaveBeenCalledWith(payload, { overwrite: true });
+    expect(configExportService.importConfigs).toHaveBeenCalledWith(payload, { overwrite: true, fingerprint: 'preview-1' });
   });
 
   test('imports zip payload', async () => {
     const res = await request(buildApp()).post(
       '/import-zip?overwrite=true',
       Buffer.from('zip-data'),
-      { 'Content-Type': 'application/zip' }
+      { 'Content-Type': 'application/zip', 'X-Import-Fingerprint': 'preview-1' }
     );
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(configExportService.importConfigs).toHaveBeenCalledWith(expect.objectContaining({ version: '1.0.0' }), { overwrite: true });
+    expect(configExportService.importConfigs).toHaveBeenCalledWith(expect.objectContaining({ version: '1.0.0' }), {
+      overwrite: true, fingerprint: 'preview-1'
+    });
+  });
+
+  test('requires a preview, rejects non-boolean overwrite and signals conflicts without leaking payloads', async () => {
+    const app = request(buildApp());
+    const data = { data: { oauthCredentials: { token: 'hidden' } } };
+    expect((await app.post('/import', { data, overwrite: true })).status).toBe(400);
+    expect((await app.post('/import', { data, overwrite: 'false', fingerprint: 'x' })).status).toBe(400);
+    expect(configExportService.importConfigs).not.toHaveBeenCalled();
+    configExportService.importConfigs.mockResolvedValueOnce({ success: false, code: 'STALE_PLAN' });
+    const stale = await app.post('/import', { data, fingerprint: 'old' });
+    expect(stale.status).toBe(409);
+    expect(stale.text).not.toContain('hidden');
+  });
+
+  test('ZIP parse failures are client errors and never return file contents', async () => {
+    admZipBehavior.getEntry.mockReturnValue({ getData: () => Buffer.from('hidden-token') });
+    const res = await request(buildApp()).post('/preview-zip', Buffer.from('bad'), { 'Content-Type': 'application/zip' });
+    expect(res.status).toBe(400);
+    expect(res.text).not.toContain('hidden-token');
   });
 });
 

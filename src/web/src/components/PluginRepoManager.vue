@@ -6,10 +6,9 @@
     :bordered="false"
     :closable="true"
     style="width: 480px; max-width: 90vw;"
-    @close="handleClose"
   >
     <template #header-extra>
-      <n-button type="primary" size="small" :loading="syncing" :focusable="false" @click="handleSync">
+      <n-button type="primary" size="small" :loading="writing === 'sync'" :disabled="!!writing" @click="handleSync">
         <template #icon><n-icon><SyncOutline /></n-icon></template>
         {{ isNativeMarketplace ? '刷新' : '同步' }}
       </n-button>
@@ -27,6 +26,8 @@
               <n-switch
                 v-if="capabilities.repositoryToggle !== false"
                 :value="repo.enabled"
+                :disabled="!!writing"
+                :aria-label="`切换 ${getRepoLabel(repo)}`"
                 size="small"
                 @update:value="(val) => handleToggle(repo, val)"
               />
@@ -54,7 +55,7 @@
                 text
                 type="primary"
                 size="tiny"
-                :focusable="false"
+                :disabled="!!writing"
                 @click="openAuthModal(repo)"
               >
                 认证
@@ -63,7 +64,8 @@
                 text
                 type="error"
                 size="tiny"
-                :focusable="false"
+                :disabled="!!writing"
+                :loading="writing === 'remove' && writingRepo === repo"
                 @click="handleRemove(repo)"
               >
                 删除
@@ -71,7 +73,7 @@
             </div>
           </div>
 
-          <div v-if="repos.length === 0" class="empty-hint">
+          <div v-if="!loadingRepos && repos.length === 0" class="empty-hint">
             暂无仓库，请添加
           </div>
         </n-spin>
@@ -83,6 +85,7 @@
         <div class="add-form">
           <n-input
             v-model:value="newRepo.input"
+            :disabled="writing === 'add'"
             :placeholder="isNativeMarketplace ? 'Marketplace source（owner/repo、URL 或本地路径）' : 'GitHub/GitLab 仓库地址，或本地路径'"
             size="small"
             class="repo-input"
@@ -91,6 +94,7 @@
           <n-input
             v-if="!isNativeMarketplace"
             v-model:value="newRepo.branch"
+            :disabled="writing === 'add'"
             placeholder="分支"
             size="small"
             class="branch-input"
@@ -98,9 +102,8 @@
           <n-button
             type="primary"
             size="small"
-            :disabled="!canAdd"
-            :loading="adding"
-            :focusable="false"
+            :disabled="!canAdd || !!writing"
+            :loading="writing === 'add'"
             @click="handleAdd"
           >
             添加
@@ -131,6 +134,7 @@
             :key="rec.url || `${rec.owner}/${rec.name}`"
             class="recommended-item"
             :class="{ added: isRepoAdded(rec) }"
+            :aria-disabled="!!writing || isRepoAdded(rec)"
             @click="!isRepoAdded(rec) && quickAdd(rec)"
           >
             <div class="rec-info">
@@ -153,7 +157,6 @@
     :title="authModalTitle"
     :bordered="false"
     style="width: 460px; max-width: 92vw;"
-    @close="handleAuthClose"
   >
     <div v-if="selectedAuthRepo" class="auth-manager">
       <n-alert type="info" :bordered="false" size="small">
@@ -179,6 +182,7 @@
 
       <n-input
         v-model:value="authForm.token"
+        :disabled="!!writing"
         type="password"
         show-password-on="click"
         clearable
@@ -191,24 +195,23 @@
       </div>
 
       <div class="auth-actions">
-        <n-button :focusable="false" @click="handleAuthClose">
+        <n-button @click="handleAuthClose">
           取消
         </n-button>
         <n-button
           v-if="selectedAuthRepo.hasToken"
           type="warning"
           secondary
-          :focusable="false"
-          :loading="clearingAuth"
+          :disabled="!!writing"
+          :loading="writing === 'clear'"
           @click="handleClearAuth"
         >
           清除 Token
         </n-button>
         <n-button
           type="primary"
-          :focusable="false"
-          :disabled="!authForm.token.trim()"
-          :loading="savingAuth"
+          :disabled="!!writing || !authForm.token.trim()"
+          :loading="writing === 'save'"
           @click="handleSaveAuth"
         >
           保存 Token
@@ -219,7 +222,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { NModal, NButton, NInput, NSwitch, NTag, NIcon, NAlert, NSpin } from 'naive-ui'
 import { AddOutline, SyncOutline } from '@vicons/ionicons5'
 import { getPluginRepos, addPluginRepo, removePluginRepo, togglePluginRepo, syncPluginRepos, updatePluginRepoAuth } from '../api/plugins'
@@ -240,17 +243,23 @@ const emit = defineEmits(['update:visible', 'updated'])
 
 const visible = computed({
   get: () => props.visible,
-  set: (val) => emit('update:visible', val)
+  set: (val) => {
+    if (!val) reset()
+    emit('update:visible', val)
+  }
 })
 
 const repos = ref([])
 const loadingRepos = ref(false)
-const adding = ref(false)
-const syncing = ref(false)
-const authModalVisible = ref(false)
+let listId = 0
+let writeId = 0
+const writing = ref('')
+const writingRepo = ref(null)
 const selectedAuthRepo = ref(null)
-const savingAuth = ref(false)
-const clearingAuth = ref(false)
+const authModalVisible = computed({
+  get: () => !!selectedAuthRepo.value,
+  set: show => { if (!show) handleAuthClose() }
+})
 const authForm = ref({
   token: ''
 })
@@ -356,145 +365,109 @@ function getRepoAuthHelp(repo) {
 }
 
 function handleAuthClose() {
-  authModalVisible.value = false
   selectedAuthRepo.value = null
   authForm.value.token = ''
-  savingAuth.value = false
-  clearingAuth.value = false
+  if (writing.value === 'save' || writing.value === 'clear') {
+    ++writeId
+    writing.value = ''
+  }
 }
 
 function openAuthModal(repo) {
-  if (!supportsRepoAuth(repo)) return
+  if (writing.value || !supportsRepoAuth(repo)) return
   selectedAuthRepo.value = repo
   authForm.value.token = ''
-  authModalVisible.value = true
 }
 
 async function loadRepos() {
+  const requestId = ++listId
   loadingRepos.value = true
   try {
     const result = await getPluginRepos(props.platform, requestOptions.value)
-    if (result.success) {
-      repos.value = result.repos || []
-    }
+    if (requestId !== listId) return
+    if (!result.success) throw new Error(result.message || result.error || '请重试')
+    repos.value = result.repos || []
   } catch (err) {
-    message.error('加载仓库失败: ' + err.message)
+    if (requestId === listId) message.error('加载仓库失败: ' + err.message)
   } finally {
-    loadingRepos.value = false
+    if (requestId === listId) loadingRepos.value = false
   }
 }
 
-async function handleSync() {
-  syncing.value = true
+// Repository writes return a full list. Serialize them within one dialog session
+// and retire an older list read when a write supplies a newer snapshot.
+async function runWrite(operation, request, failure, success, onSuccess) {
+  if (!props.visible || writing.value) return
+  const requestId = ++writeId
+  writing.value = operation
   try {
-    const result = await syncPluginRepos(props.platform, requestOptions.value)
-    if (result.success) {
-      if (Array.isArray(result.repos)) {
-        repos.value = result.repos
-      }
-      message.success('仓库同步成功')
-      emit('updated')
+    const result = await request()
+    if (requestId !== writeId) return
+    if (!result.success) throw new Error(result.message || result.error || '请重试')
+    if (Array.isArray(result.repos)) {
+      ++listId
+      loadingRepos.value = false
+      repos.value = result.repos
     }
+    if (success) message.success(success)
+    onSuccess?.()
+    emit('updated')
   } catch (err) {
-    message.error('同步失败: ' + err.message)
+    if (requestId === writeId) message.error(`${failure}: ${err.message}`)
   } finally {
-    syncing.value = false
+    if (requestId === writeId) {
+      writing.value = ''
+      writingRepo.value = null
+    }
   }
 }
 
-async function handleAdd() {
+function handleSync() {
+  return runWrite('sync', () => syncPluginRepos(props.platform, requestOptions.value),
+    '同步失败', '仓库同步成功')
+}
+
+function handleAdd() {
   if (!canAdd.value) return
 
   const parsedRepo = isNativeMarketplace.value
     ? { source: newRepo.value.input.trim() }
     : parseRepoInput(newRepo.value.input.trim())
 
-  adding.value = true
-  try {
-    const result = await addPluginRepo({
-      ...parsedRepo,
-      branch: newRepo.value.branch || 'main',
-      enabled: true
-    }, props.platform, requestOptions.value)
-
-    if (result.success) {
-      repos.value = result.repos
-      newRepo.value.input = ''
-      newRepo.value.branch = 'main'
-      message.success('仓库添加成功')
-      emit('updated')
-    }
-  } catch (err) {
-    message.error('添加失败: ' + err.message)
-  } finally {
-    adding.value = false
-  }
+  return addRepo({ ...parsedRepo, branch: newRepo.value.branch || 'main' }, () => {
+    newRepo.value = { input: '', branch: 'main' }
+  })
 }
 
-async function handleRemove(repo) {
-  try {
-    const result = await removePluginRepo(repo, props.platform, requestOptions.value)
-    if (result.success) {
-      repos.value = result.repos
-      message.success('仓库已删除')
-      emit('updated')
-    }
-  } catch (err) {
-    message.error('删除失败: ' + err.message)
-  }
+function addRepo(repo, onSuccess) {
+  return runWrite('add', () => addPluginRepo({ ...repo, enabled: true }, props.platform, requestOptions.value),
+    '添加失败', '仓库添加成功', onSuccess)
 }
 
-async function handleToggle(repo, enabled) {
-  try {
-    const result = await togglePluginRepo(repo, enabled, props.platform)
-    if (result.success) {
-      repos.value = result.repos
-      emit('updated')
-    }
-  } catch (err) {
-    message.error('操作失败: ' + err.message)
-  }
+function handleRemove(repo) {
+  if (writing.value) return
+  writingRepo.value = repo
+  return runWrite('remove', () => removePluginRepo(repo, props.platform, requestOptions.value),
+    '删除失败', '仓库已删除')
 }
 
-async function handleSaveAuth() {
+function handleToggle(repo, enabled) {
+  return runWrite('toggle', () => togglePluginRepo(repo, enabled, props.platform), '操作失败')
+}
+
+function handleSaveAuth() {
   const repo = selectedAuthRepo.value
   const token = authForm.value.token.trim()
   if (!repo || !token) return
-
-  savingAuth.value = true
-  try {
-    const result = await updatePluginRepoAuth(repo, { token }, props.platform)
-    if (result.success) {
-      repos.value = result.repos || []
-      message.success('仓库 Token 已保存')
-      emit('updated')
-      handleAuthClose()
-    }
-  } catch (err) {
-    message.error('保存 Token 失败: ' + err.message)
-  } finally {
-    savingAuth.value = false
-  }
+  return runWrite('save', () => updatePluginRepoAuth(repo, { token }, props.platform),
+    '保存 Token 失败', '仓库 Token 已保存', handleAuthClose)
 }
 
-async function handleClearAuth() {
+function handleClearAuth() {
   const repo = selectedAuthRepo.value
   if (!repo) return
-
-  clearingAuth.value = true
-  try {
-    const result = await updatePluginRepoAuth(repo, { clearToken: true }, props.platform)
-    if (result.success) {
-      repos.value = result.repos || []
-      message.success('仓库 Token 已清除')
-      emit('updated')
-      handleAuthClose()
-    }
-  } catch (err) {
-    message.error('清除 Token 失败: ' + err.message)
-  } finally {
-    clearingAuth.value = false
-  }
+  return runWrite('clear', () => updatePluginRepoAuth(repo, { clearToken: true }, props.platform),
+    '清除 Token 失败', '仓库 Token 已清除', handleAuthClose)
 }
 
 function isRepoAdded(rec) {
@@ -502,45 +475,26 @@ function isRepoAdded(rec) {
   return repos.value.some(r => buildRepoIdentity(r) === identity)
 }
 
-async function quickAdd(rec) {
-  adding.value = true
-  try {
-    const result = await addPluginRepo({
-      owner: rec.owner,
-      name: rec.name,
-      url: rec.url,
-      branch: rec.branch,
-      enabled: true
-    }, props.platform)
-
-    if (result.success) {
-      repos.value = result.repos
-      message.success('仓库添加成功')
-      emit('updated')
-    }
-  } catch (err) {
-    message.error('添加失败: ' + err.message)
-  } finally {
-    adding.value = false
-  }
+function quickAdd(rec) {
+  return addRepo({ owner: rec.owner, name: rec.name, url: rec.url, branch: rec.branch })
 }
 
-function handleClose() {
+function reset() {
+  ++listId
+  ++writeId
+  repos.value = []
+  loadingRepos.value = false
+  writing.value = ''
+  writingRepo.value = null
+  newRepo.value = { input: '', branch: 'main' }
   handleAuthClose()
-  emit('update:visible', false)
 }
 
-watch(() => props.visible, (val) => {
-  if (val) loadRepos()
-})
-
-watch(() => props.platform, () => {
-  if (props.visible) loadRepos()
-})
-
-onMounted(() => {
-  if (props.visible) loadRepos()
-})
+watch([() => props.visible, () => props.platform, () => props.projectPath], ([show], previous, onCleanup) => {
+  if (!show) return
+  onCleanup(reset)
+  loadRepos()
+}, { immediate: true })
 </script>
 
 <style scoped>

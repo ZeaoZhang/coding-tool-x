@@ -1,18 +1,19 @@
 <template>
   <div class="plugin-manager">
-    <n-card title="Plugins 插件管理" :bordered="false">
-      <PluginsPanel :in-drawer="false" :hide-back="true" />
-    </n-card>
+    <PluginsPanel hide-back />
   </div>
 </template>
 
 <script setup>
-import { NCard } from 'naive-ui'
 import PluginsPanel from '../components/PluginsPanel.vue'
 </script>
 
 <style scoped>
 .plugin-manager {
-  padding: 16px;
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(14px, 3vw, 36px);
+  background: var(--bg-primary);
 }
 </style>

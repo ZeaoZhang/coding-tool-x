@@ -84,6 +84,7 @@ function stubModules() {
       NATIVE_PATHS: {
         claude: {
           dir: path.join(testDir, '.claude'),
+          commands: path.join(testDir, 'commands-install', 'claude'),
           settings: path.join(testDir, '.claude', 'settings.json'),
           skills: path.join(testDir, '.claude', 'skills')
         },
@@ -94,6 +95,8 @@ function stubModules() {
           skills: path.join(testDir, '.codex', 'skills')
         },
         gemini: {
+          agents: path.join(testDir, 'agents-install', 'gemini'),
+          commands: path.join(testDir, 'commands-install', 'gemini'),
           dir: path.join(testDir, '.gemini'),
           env: path.join(testDir, '.gemini', '.env'),
           skills: path.join(testDir, '.gemini', 'skills')
@@ -112,7 +115,7 @@ function stubModules() {
           extensions: path.join(testDir, '.omp', 'extensions'),
           skills: path.join(testDir, '.omp', 'skills'),
           prompts: path.join(testDir, '.omp', 'prompts'),
-          commands: path.join(testDir, '.omp', 'commands'),
+          commands: path.join(testDir, 'commands-install', 'omp'),
           themes: path.join(testDir, '.omp', 'themes'),
           packages: path.join(testDir, '.omp', 'packages')
         }
@@ -414,7 +417,7 @@ function stubModules() {
     id: require.resolve('../../../src/server/services/skill-service'),
     filename: require.resolve('../../../src/server/services/skill-service'),
     loaded: true,
-    exports: { SkillService: SkillServiceStub }
+    exports: { SkillService: SkillServiceStub, getNativeSkillRoot: platform => path.join(testDir, 'skills-install', platform) }
   };
   require.cache[require.resolve('../../../src/server/services/plugins-service')] = {
     id: require.resolve('../../../src/server/services/plugins-service'),
@@ -644,13 +647,49 @@ describe('config-export-service export flows', () => {
     });
     expect(service.getPlatformKeysForType('agents', registry)).toEqual(['demo-cli']);
   });
+  test('ordinary JSON and ZIP only include typed presentation preferences, never free-form values or snapshots', () => {
+    const uiConfig = {
+      theme: 'dark',
+      enabledCliPlatforms: ['omp', 'claude', 'secret-custom'],
+      panelVisibility: { showChannels: true, showLogs: 'secret-log', webhook: 'secret-panel' },
+      remoteNotifications: { webhook: 'secret-url' },
+      channelOrder: { claude: ['secret-id'] }
+    };
+    fs.writeFileSync(path.join(testDir, 'store', 'ui-config.json'), JSON.stringify(uiConfig));
+    const service = require('../../../src/server/services/config-export-service');
+    const expected = { uiConfig: {
+      theme: 'dark', enabledCliPlatforms: ['omp', 'claude'], panelVisibility: { showChannels: true }
+    } };
+    expect(service.exportAllConfigs().data.data).toEqual(expected);
+    const zip = service.exportAllConfigsZip();
+    expect(zip.success).toBe(true);
+    const [config, readme] = admZipInstances[0].__files;
+    expect(JSON.parse(config.content).data).toEqual(expected);
+    expect(readme.content).toContain('不含凭据');
+    expect(mcpService.getAllServers).not.toHaveBeenCalled();
+    expect(channelsService.getAllChannels).not.toHaveBeenCalled();
+    expect(configTemplatesService.getAllTemplates).not.toHaveBeenCalled();
+    expect(loadConfigMock).not.toHaveBeenCalled();
+  });
+
+  test('full archive requires explicit confirmation and labels plaintext credentials', () => {
+    const service = require('../../../src/server/services/config-export-service');
+    expect(service.exportAllConfigs({ includeSensitive: true }).success).toBe(false);
+    expect(service.exportAllConfigsZip({ includeSensitive: true, confirmSensitive: 'true' }).success).toBe(false);
+    const zip = service.exportAllConfigsZip({ includeSensitive: true, confirmSensitive: true });
+    expect(zip.filename).toContain('sensitive');
+    const [config, readme] = admZipInstances[0].__files;
+    expect(JSON.parse(config.content).data.nativeConfigs.omp.auth.content.token).toBe('omp-token');
+    expect(readme.content).toContain('明文');
+  });
+
   test('exportAllConfigs builds multi-platform snapshot and filters builtin templates', () => {
     codexChannelsService.getChannels.mockReturnValue({
       channels: [{ id: 'codex-1', name: 'Codex', providerKey: 'openai', enabled: true }]
     });
     const service = require('../../../src/server/services/config-export-service');
 
-    const result = service.exportAllConfigs();
+    const result = service.exportAllConfigs({ includeSensitive: true, confirmSensitive: true });
 
     expect(result.success).toBe(true);
     expect(result.data.data.configTemplates).toEqual([{ id: 'custom', name: 'Custom', isBuiltin: false }]);
@@ -725,6 +764,113 @@ describe('config-export-service export flows', () => {
 });
 
 describe('config-export-service import flows', () => {
+  test('unchanged preferences are skipped even on overwrite, and redacted differences describe field changes', async () => {
+    const service = require('../../../src/server/services/config-export-service');
+    const payload = { data: { uiConfig: { theme: 'dark' }, oauthCredentials: { version: 3, token: 'secret-value' } } };
+    const plan = service.previewImport(payload, { overwrite: true });
+    expect(plan.changes).toContainEqual(expect.objectContaining({
+      type: 'uiConfig', action: 'skip', reason: '内容相同'
+    }));
+    expect(plan.changes.find(change => change.type === 'oauthCredentials').diff).toBe('新增 1 · 修改 1 · 移除 0 个字段（值已隐藏）');
+    expect(JSON.stringify(plan)).not.toContain('secret-value');
+    const result = await service.importConfigs(payload, { overwrite: true, fingerprint: plan.fingerprint });
+    expect(result.results.uiConfig.skipped).toBe(1);
+    expect(saveUIConfigMock).not.toHaveBeenCalled();
+  });
+
+  test('two confirmations of the same preview serialize and cannot overwrite a newer result', async () => {
+    const service = require('../../../src/server/services/config-export-service');
+    const payload = { data: { oauthCredentials: { version: 11 } } };
+    const { fingerprint } = service.previewImport(payload, { overwrite: true });
+    const confirm = () => service.importConfigs(payload, { overwrite: true, fingerprint });
+    const [first, second] = await Promise.all([confirm(), confirm()]);
+    expect(first.results.oauthCredentials.success).toBe(1);
+    expect(second).toMatchObject({ success: false, code: 'STALE_PLAN' });
+  });
+
+  test('previews conflicts, redacted paths and real additions without writes; stale plans stop before any writes', async () => {
+    const service = require('../../../src/server/services/config-export-service');
+    const data = { data: {
+      channels: [{ id: 'claude-1', name: 'legacy', apiKey: 'private-key' }],
+      commands: [{ name: 'new-command', content: 'private-command' }],
+      nativeConfigs: { omp: { auth: { content: { token: 'private-token' } } } },
+      oauthCredentials: { secret: 'private-oauth' },
+      uiConfig: { theme: 'light' }
+    } };
+    const ordinary = service.previewImport(data);
+    expect(ordinary.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'channels', action: 'skip', platform: 'claude', reason: expect.any(String) }),
+      expect.objectContaining({ type: 'commands', action: 'create', path: expect.stringContaining('new-command.md') }),
+      expect.objectContaining({ type: 'nativeConfigs', platform: 'omp', action: 'skip' }),
+      expect.objectContaining({ type: 'oauthCredentials', action: 'skip' })
+    ]));
+    const preview = service.previewImport(data, { overwrite: true });
+    expect(preview.fingerprint).not.toEqual(ordinary.fingerprint);
+    expect(preview.changes).toContainEqual(expect.objectContaining({
+      type: 'nativeConfigs', action: 'modify', path: expect.stringContaining('auth.json'), scope: 'user'
+    }));
+    expect(JSON.stringify(preview)).not.toContain('private-');
+    expect(saveUIConfigMock).not.toHaveBeenCalled();
+    const auth = path.join(testDir, '.omp', 'auth.json');
+    fs.writeFileSync(auth, '{"token":"external"}');
+    const result = await service.importConfigs(data, { overwrite: true, fingerprint: preview.fingerprint });
+    expect(result).toMatchObject({ success: false, code: 'STALE_PLAN' });
+    expect(channelsService.updateChannel).not.toHaveBeenCalled();
+    expect(saveUIConfigMock).not.toHaveBeenCalled();
+    expect(fs.readFileSync(auth, 'utf8')).toContain('external');
+  });
+
+  test.each([undefined, 'true', 'false', 1])('overwrite=%s never overwrites existing files, channels or native settings', async overwrite => {
+    const service = require('../../../src/server/services/config-export-service');
+    const result = await service.importConfigs({ data: {
+      channels: [{ id: 'claude-1', apiKey: 'replacement' }],
+      uiConfig: { theme: 'light' },
+      oauthCredentials: { version: 7 }
+    } }, { overwrite });
+    expect(result.results.channels.skipped).toBe(1);
+    expect(channelsService.updateChannel).not.toHaveBeenCalled();
+    expect(channelsService.applyChannelToSettings).not.toHaveBeenCalled();
+    expect(saveUIConfigMock).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(testDir, 'store', 'oauth.json'), 'utf8')).not.toContain('7');
+  });
+
+  test('confirmed writes retain a private original and backup failure prevents replacement', async () => {
+    const service = require('../../../src/server/services/config-export-service');
+    const oauthPath = path.join(testDir, 'store', 'oauth.json');
+    const payload = { data: { oauthCredentials: { version: 5 } } };
+    const { fingerprint } = service.previewImport(payload, { overwrite: true });
+    const result = await service.importConfigs(payload, { overwrite: true, fingerprint });
+    expect(result.results.oauthCredentials.success).toBe(1);
+    expect(fs.statSync(oauthPath).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(result.backupPath).mode & 0o777).toBe(0o700);
+    const manifest = JSON.parse(fs.readFileSync(path.join(result.backupPath, 'manifest.json'), 'utf8'));
+    expect(manifest.status).toBe('completed');
+    expect(JSON.parse(fs.readFileSync(path.join(result.backupPath, manifest.targets[0].original), 'utf8'))).toEqual({ version: 1 });
+    const spy = vi.spyOn(fs, 'cpSync').mockImplementation(() => { throw new Error('no space'); });
+    try {
+      const failed = await service.importConfigs({ data: { oauthCredentials: { version: 6 } } }, { overwrite: true });
+      expect(failed.success).toBe(false);
+      expect(JSON.parse(fs.readFileSync(oauthPath, 'utf8'))).toEqual({ version: 5 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('rejects unsafe legacy directories, invalid nested files and symlinks before replacing targets', async () => {
+    const service = require('../../../src/server/services/config-export-service');
+    const victim = path.join(testDir, 'keep');
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, 'original'), 'safe');
+    fs.symlinkSync(victim, path.join(testDir, '.omp', 'themes', 'linked'));
+    const payload = { data: {
+      plugins: [{ type: 'legacy', directory: '../../keep', files: [{ path: 'extra', content: 'bad' }] }],
+      nativeConfigs: { omp: { themes: { files: [{ path: '../oops', content: 'bad' }] } } }
+    } };
+    await service.importConfigs(payload, { overwrite: true });
+    expect(fs.readFileSync(path.join(victim, 'original'), 'utf8')).toBe('safe');
+    expect(fs.lstatSync(path.join(testDir, '.omp', 'themes', 'linked')).isSymbolicLink()).toBe(true);
+  });
+
   test('importConfigs validates payload shape', async () => {
     const service = require('../../../src/server/services/config-export-service');
 
@@ -964,7 +1110,8 @@ describe('config-export-service import flows', () => {
     expect(result.results.agents.success).toBe(1);
     expect(result.results.commands.success).toBe(2);
     expect(result.results.skills.success).toBe(1);
-    expect(result.results.nativeConfigs.success).toBe(8);
+    // The Codex legacy channel fallback is a native config write as well.
+    expect(result.results.nativeConfigs.success).toBe(9);
     expect(result.results.markdownFiles.success).toBe(1);
     expect(result.results.markdownFiles.failed).toBe(1);
   });
@@ -1110,7 +1257,7 @@ describe('config-export-service managed Skill backups', () => {
     const foreignLink = path.join(testDir, '.claude', 'skills', 'foreign');
     fs.symlinkSync(foreignDir, foreignLink);
 
-    const exported = modules.service.exportAllConfigs();
+    const exported = modules.service.exportAllConfigs({ includeSensitive: true, confirmSensitive: true });
     expect(exported.success).toBe(true);
 
     const claudeSkills = exported.data.data.skillsByPlatform.claude;
@@ -1143,6 +1290,10 @@ describe('config-export-service managed Skill backups', () => {
     fs.rmSync(path.join(testDir, 'artifacts'), { recursive: true, force: true });
     fs.rmSync(path.join(testDir, 'config', 'effective-control.json'), { force: true });
 
+    const preview = modules.service.previewImport(exported.data);
+    expect(preview.changes.filter(change => change.type === 'skills')).toContainEqual(
+      expect.objectContaining({ action: 'create', path: claudeTarget, relatedPaths: expect.arrayContaining([codexTarget]) })
+    );
     const imported = await modules.service.importConfigs(exported.data, { overwrite: false });
     expect(imported.success).toBe(true);
     expect(imported.results.skills.success).toBeGreaterThanOrEqual(1);
@@ -1304,7 +1455,7 @@ describe('config-export-service managed Skill backups', () => {
       }
     });
 
-    const exported = modules.service.exportAllConfigs();
+    const exported = modules.service.exportAllConfigs({ includeSensitive: true, confirmSensitive: true });
     const demo = exported.data.data.skillsByPlatform.claude.find(skill => skill.directory === 'demo');
     expect(demo.artifactVersions).toHaveLength(1);
     expect(demo.links.every(link => link.artifactKey === `version:${demo.artifactVersions[0].contentHash}`)).toBe(true);
@@ -1347,7 +1498,7 @@ describe('config-export-service managed Skill backups', () => {
   test('never synthesizes a receipt or adopts an untracked link that points at the restored artifact', async () => {
     const modules = loadRealModules();
     const { published, registered } = seedDistributedSkill(modules);
-    const exported = modules.service.exportAllConfigs();
+    const exported = modules.service.exportAllConfigs({ includeSensitive: true, confirmSensitive: true });
 
     const codexTarget = path.join(testDir, '.codex', 'skills', 'demo');
     fs.unlinkSync(codexTarget);
@@ -1418,7 +1569,7 @@ describe('config-export-service managed Skill backups', () => {
     fs.writeFileSync(path.join(target, 'SKILL.md'), 'Unrelated real directory', 'utf8');
     fs.writeFileSync(path.join(target, 'keep.txt'), 'keep me', 'utf8');
 
-    const exported = modules.service.exportAllConfigs();
+    const exported = modules.service.exportAllConfigs({ includeSensitive: true, confirmSensitive: true });
     const item = exported.data.data.skillsByPlatform.claude.find(skill => skill.directory === 'demo');
     expect(item).toBeTruthy();
     expect(item.nativeDirectory).toBe(false);

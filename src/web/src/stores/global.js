@@ -97,6 +97,7 @@ export const useGlobalStore = defineStore('global', () => {
     return isKnownPlatform(normalized)
       && catalog.value.some(platform => (
         platform.key === normalized
+        && platform.enabled !== false
         && (
           platform.capabilities?.[capability] === true
           || platform.resourceTypes?.[capability] === true
@@ -135,7 +136,7 @@ export const useGlobalStore = defineStore('global', () => {
     }
     if (!channelsByPlatform[key]) channelsByPlatform[key] = []
     if (!schedulerStateByPlatform[key]) {
-      schedulerStateByPlatform[key] = { channels: [], pending: 0 }
+      schedulerStateByPlatform[key] = { channels: [], pending: null }
     }
     if (!logsBySource[key]) logsBySource[key] = []
     return key
@@ -185,7 +186,6 @@ export const useGlobalStore = defineStore('global', () => {
   // 调度状态（实时并发信息）和日志均按平台 key 存储。
   const wsConnected = ref(false)
   const dashboardHydrated = ref(false)
-  let hydratedPlatformSignature = ''
   let channelsHydratedSignature = ''
   const logLimit = ref(100)
   const statsInterval = ref(30)
@@ -419,7 +419,6 @@ export const useGlobalStore = defineStore('global', () => {
       const proxyRef = getProxyState(source)
       if (proxyRef) patchProxyState(proxyRef, status, status.activeChannel)
     })
-    hydratedPlatformSignature = enabledKeys.value.join(',')
     dashboardHydrated.value = true
   }
 
@@ -437,12 +436,12 @@ export const useGlobalStore = defineStore('global', () => {
 
   function handleProxyStateUpdate(data) {
     const source = normalizePlatformKey(data?.source)
-    if (!source || !isEnabledPlatform(source)) return
+    if (!hasPlatformCapability(source, 'proxy')) return
 
     const proxyRef = getProxyState(source)
     if (!proxyRef) return
     patchProxyState(proxyRef, data.proxy, data.activeChannel)
-    if (data.channels) {
+    if (isEnabledPlatform(source) && data.channels) {
       setChannelsForSource(source, data.channels)
       rebuildChannelSourceCache()
     }
@@ -490,29 +489,26 @@ export const useGlobalStore = defineStore('global', () => {
   }
 
   async function initializeState() {
-    const platformSignature = enabledKeys.value.join(',')
-    if (dashboardHydrated.value && hydratedPlatformSignature === platformSignature) return
-    const keys = resolveEnabledKeys().filter(key => hasPlatformCapability(key, 'proxy'))
+    // Visibility only scopes dashboard detail. Hidden services still need a stop entry.
+    const keys = catalog.value.map(item => item.key).filter(key => hasPlatformCapability(key, 'proxy'))
     try {
-      const responses = await Promise.all(keys.map((key) => {
+      await Promise.all(keys.map(async key => {
         const prefix = getPlatformApiPrefix(key)
-        return globalRequest(
+        const proxyRef = getProxyState(key)
+        const initial = proxyRef.value
+        const response = await globalRequest(
           'proxy-status',
           key,
           `/api${prefix}/proxy/status`,
           {},
           { data: {} }
         )
-      }))
-      responses.forEach((response, index) => {
         const payload = response?.data || {}
-        const proxyRef = getProxyState(keys[index])
-        if (proxyRef && payload.proxy) {
-          patchProxyState(proxyRef, payload.proxy, payload.activeChannel)
+        const proxy = payload.proxy || payload
+        if (proxyRef.value === initial && !initial.loading && typeof proxy.running === 'boolean') {
+          patchProxyState(proxyRef, proxy, payload.activeChannel)
         }
-      })
-      hydratedPlatformSignature = platformSignature
-      dashboardHydrated.value = true
+      }))
     } catch (error) {
       console.error('Failed to initialize global state:', error)
     }
@@ -588,7 +584,7 @@ export const useGlobalStore = defineStore('global', () => {
 
   async function startProxy(type) {
     const key = normalizePlatformKey(type)
-    if (!isEnabledPlatform(key) || !hasPlatformCapability(key, 'proxy')) {
+    if (!hasPlatformCapability(key, 'proxy')) {
       throw createPlatformApiError(key, 'unsupported')
     }
     const proxyRef = getProxyState(key)
@@ -604,22 +600,23 @@ export const useGlobalStore = defineStore('global', () => {
 
   async function stopProxy(type, options = {}) {
     const key = normalizePlatformKey(type)
-    if (!isEnabledPlatform(key) || !hasPlatformCapability(key, 'proxy')) {
+    if (!hasPlatformCapability(key, 'proxy')) {
       throw createPlatformApiError(key, 'unsupported')
     }
     const proxyRef = getProxyState(key)
     if (!proxyRef) throw createPlatformApiError(key, 'not_found')
     const response = await axios.post(`/api${getPlatformApiPrefix(key)}/proxy/stop`)
+    if (response.data?.success === false) return response.data
     proxyRef.value.running = false
     proxyRef.value.activeChannel = null
     proxyRef.value.startTime = null
     proxyRef.value.runtime = null
 
-    if (response.data?.success !== false) {
+    if (isEnabledPlatform(key)) {
       await loadChannels({ force: true, keys: [key] })
     }
 
-    if (options.refreshChannelsDrawer && response.data?.success !== false && typeof window !== 'undefined') {
+    if (options.refreshChannelsDrawer && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('channel-management-refresh', {
         detail: { channel: key, reason: 'proxy-stop' }
       }))
@@ -698,6 +695,7 @@ export const useGlobalStore = defineStore('global', () => {
     getProxyState,
     getChannels,
     getSchedulerState,
+    setChannelsForSource,
     handleProxyStateUpdate,
     hydrateFromDashboard,
     startProxy,
@@ -719,6 +717,7 @@ export function initializeGlobalStore() {
   if (isInitialized) return
   const store = useGlobalStore()
   store.connectWebSocket()
+  void store.initializeState()
   queueMicrotask(() => {
     const runDeferredLoads = () => {
       store.loadAdvancedConfig()

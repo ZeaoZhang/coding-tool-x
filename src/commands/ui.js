@@ -1,7 +1,6 @@
 const chalk = require('chalk');
 const { startServer } = require('../server');
 const open = require('open');
-const { getProxyStatus } = require('../platforms/drivers/claude/proxy-implementation');
 const { loadConfig } = require('../config/loader');
 const { hasHostFlag } = require('../utils/cli-flags');
 
@@ -33,11 +32,11 @@ async function handleUI() {
   const url = `${protocol}://localhost:${port}`;
 
   try {
-    await startServer(port, host, { useHttps: enableHttps });
+    const server = await startServer(port, host, { useHttps: enableHttps });
 
     // 自动打开浏览器（仅非 daemon 模式）
     if (!isDaemon) {
-      setTimeout(async () => {
+      const timer = setTimeout(async () => {
         try {
           await open(url);
           console.log(chalk.green(`[OK] 已在浏览器中打开: ${url}\n`));
@@ -45,67 +44,13 @@ async function handleUI() {
           console.log(chalk.yellow(`[TIP] 请手动打开: ${url}\n`));
         }
       }, 1000);
-    }
-
-    // 处理退出信号（仅非 daemon 模式）
-    if (!isDaemon) {
-      process.on('SIGINT', async () => {
-        console.log(chalk.yellow('\n\n[BYE] 正在停止服务器...\n'));
-
-      // 检查代理状态并询问是否停止
-      try {
-        const proxyStatus = getProxyStatus();
-        if (proxyStatus.running) {
-          console.log(chalk.yellow('[WARN]  检测到代理服务正在运行'));
-          console.log(chalk.gray('   - 代理端口: ' + proxyStatus.port));
-          console.log(chalk.gray('   - 如需保持代理运行，请直接关闭此窗口\n'));
-
-          // 自动停止代理（3秒后）
-          console.log(chalk.cyan('[WAIT] 将在 3 秒后自动停止代理服务...'));
-          console.log(chalk.gray('   按 Ctrl+C 再次可立即退出并保持代理运行\n'));
-
-          let stopProxy = true;
-          const secondSigint = () => {
-            stopProxy = false;
-            process.off('SIGINT', secondSigint);
-          };
-          process.on('SIGINT', secondSigint);
-
-          await new Promise(resolve => setTimeout(resolve, 3000));
-          process.off('SIGINT', secondSigint);
-
-          if (stopProxy) {
-            const { stopProxyServer } = require('../platforms/drivers/claude/proxy-implementation');
-            await stopProxyServer();
-            console.log(chalk.green('[OK] 代理服务已停止\n'));
-          } else {
-            console.log(chalk.yellow('[WARN]  代理服务保持运行状态'));
-            console.log(chalk.gray('   - 如需停止，请运行: ctx proxy stop\n'));
-          }
-        }
-      } catch (err) {
-        // 忽略错误
-      }
-
-      // OMP 动态网关持有 models.yml 事务，退出前必须先恢复原生配置。
-      try {
-        const { getOmpProxyStatus, stopOmpProxyServer } = require('../platforms/drivers/omp/proxy-implementation');
-        if (getOmpProxyStatus().running) {
-          await stopOmpProxyServer({ forceAfterMs: 1500 });
-        }
-      } catch (err) {
-        console.error(chalk.yellow(`[WARN] OMP 动态网关退出清理失败: ${err.message}`));
-      }
-
-      console.log(chalk.green('[OK] Web UI 已停止\n'));
-      process.exit(0);
-    });
-
+      server.once('close', () => clearTimeout(timer));
       console.log(chalk.gray('按 Ctrl+C 停止服务器'));
     } else {
       // Daemon 模式：保持运行
       console.log(chalk.green(`[OK] Coding-Tool 服务已在后台启动 (${protocol.toUpperCase()} 端口: ${port})`));
     }
+    return server;
 
   } catch (error) {
     console.error(chalk.red('启动服务器失败:'), error.message);

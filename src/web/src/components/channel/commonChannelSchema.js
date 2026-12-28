@@ -30,6 +30,8 @@ function createGenericChannelForm() {
 export function createGenericChannelPanel(manifest = {}, api = {}) {
   const key = String(manifest.key || '').trim().toLowerCase()
   const label = String(manifest.label || manifest.title || key).trim()
+  const direct = key === 'dsh'
+  const defaults = () => direct ? { ...createGenericChannelForm(), model: '' } : createGenericChannelForm()
   return {
     type: key,
     displayName: label,
@@ -47,18 +49,26 @@ export function createGenericChannelPanel(manifest = {}, api = {}) {
     modalWidth: 520,
     formLabelWidth: 95,
     showApplyButton: false,
-    formSections: [
+    formSections: direct ? [
+      { title: '原生连接', fields: [
+        commonChannelSchema.endpoint[0],
+        { key: 'model', label: '模型', type: 'text', required: true },
+        { key: 'apiKey', label: 'API Key', type: 'password', placeholder: '留空保留现有密钥' }
+      ] }
+    ] : [
       { title: '基本信息', fields: commonChannelSchema.endpoint },
       { title: '认证', fields: commonChannelSchema.auth },
       { title: '调度配置', fields: commonChannelSchema.schedule }
     ],
     api,
-    getInitialForm: createGenericChannelForm,
+    getInitialForm: defaults,
     mapChannelToForm: channel => ({
-      ...createGenericChannelForm(),
+      ...defaults(),
       ...(channel || {})
     }),
-    normalizeForm: form => ({ ...form }),
+    normalizeForm: form => direct
+      ? { name: form.name, baseUrl: form.baseUrl, model: form.model, apiKey: form.apiKey }
+      : { ...form },
     getFormTitle: editing => editing ? `编辑 ${label} 渠道` : `添加 ${label} 渠道`,
     getChannelTitle: channel => channel?.name || label,
     getHeaderTags: (channel, helpers = {}) => {
@@ -75,7 +85,10 @@ export function createGenericChannelPanel(manifest = {}, api = {}) {
       }
       return []
     },
-    buildInfoRows: (channel, helpers = {}) => ([
+    buildInfoRows: (channel, helpers = {}) => direct ? [
+      { label: 'URL', value: channel.baseUrl, mono: true },
+      { label: '模型', value: channel.model, mono: true }
+    ] : ([
       { label: 'URL', value: channel.baseUrl, mono: true },
       {
         label: 'Key',
