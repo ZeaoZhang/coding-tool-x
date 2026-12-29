@@ -288,7 +288,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import {
   NButton,
   NIcon,
@@ -300,7 +300,6 @@ import {
   NInput,
   NSwitch,
   NInputNumber,
-  NSelect,
   NAutoComplete,
   NRadioGroup,
   NRadio,
@@ -318,6 +317,9 @@ import { useChannelScheduler } from '../../composables/useChannelScheduler'
 import { createGenericChannelPanel } from './commonChannelSchema'
 import { getPlatformChannels, createPlatformChannel, updatePlatformChannel, deletePlatformChannel, inspectOAuthChannelAuth } from '../../api/channels'
 import { usePlatformStore } from '../../stores/platforms'
+
+// Only channel edit dialogs use the select widget. Keep its options UI out of the initial panel.
+const NSelect = defineAsyncComponent(() => import('naive-ui/es/select/index.mjs').then(module => module.NSelect))
 
 const props = defineProps({
   type: {

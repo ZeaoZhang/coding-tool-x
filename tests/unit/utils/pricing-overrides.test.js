@@ -22,6 +22,10 @@ beforeEach(() => {
       'gpt-5.5': {
         pricing: { input: 99, output: 88, cacheRead: 9 }
       },
+      // Keep the fixed-amount examples from catalog 1be2bc4 alongside the live catalog tests.
+      'gemini-2.5-pro': {
+        pricing: { input: 1.25, output: 10, cacheRead: 0.125 }
+      },
       'custom-model': {
         pricing: { input: 1, output: 2, cacheRead: 0.1 }
       }
@@ -80,6 +84,21 @@ describe('modelMetadataOverrides pricing precedence', () => {
       output: 2,
       cacheRead: 0.1
     });
+  });
+
+  it('preserves Gemini fallback and thinking charges for a known tariff', () => {
+    expect(usage.calculateUsageCost('gemini', 'gemini-2.5-pro-custom', {
+      input: 1000000,
+      output: 1000000,
+      cacheRead: 1000000
+    })).toBeCloseTo(11.375, 8);
+    expect(usage.calculateUsageCost('gemini', 'gemini-2.5-pro', {
+      promptTokenCount: 1000000,
+      cachedContentTokenCount: 200000,
+      candidatesTokenCount: 1000000,
+      thoughtsTokenCount: 100000,
+      totalTokenCount: 2100000
+    })).toBeCloseTo(12.025, 8);
   });
 
   it('returns no pricing when neither source has the model', () => {

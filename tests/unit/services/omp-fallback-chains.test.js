@@ -109,6 +109,51 @@ test('reads an empty fallback config with the enabled-channel model options', ()
   expect(result).not.toHaveProperty('retry');
 });
 
+test('round-trips persistent in the Codex Astra role and rejects it on incompatible routes', () => {
+  const id = 'gpt-6.3-astra';
+  const model = 'openai-codex/' + id;
+  enabledChannels = [
+    { id: 'native', authMode: 'oauth', oauthProviderId: 'openai-codex', allowedModels: [id, 'gpt-6-luna'] },
+    { id: 'other', providerKey: 'other', baseUrl: 'https://example.test', allowedModels: [id] }
+  ];
+  seedSettings({ modelRoles: { default: model + ':persistent' } });
+  const current = modelRoleSettings.readOmpModelRoleSettings();
+  expect(current.roles.default).toEqual({ model, thinkingLevel: 'persistent' });
+  expect(current.unavailableRoles).toEqual({});
+  expect(current.thinkingLevelsByModel).toEqual({
+    [model]: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent']
+  });
+  modelRoleSettings.updateOmpModelRoleSettings({ plan: { model, thinkingLevel: 'persistent' } });
+  expect(readSettings().modelRoles.plan).toBe(model + ':persistent');
+  for (const invalid of ['ctx-other/' + id, 'openai-codex/gpt-6-luna']) {
+    expect(() => modelRoleSettings.updateOmpModelRoleSettings({
+      plan: { model: invalid, thinkingLevel: 'persistent' }
+    })).toThrow(/persistent/);
+  }
+  expect(readSettings().modelRoles.plan).toBe(model + ':persistent');
+});
+
+test('checks Astra role support against the actual provider, model overrides and restricted efforts', () => {
+  const id = 'gpt-6.3-astra';
+  enabledChannels = [{ id: 'direct', providerKey: 'openai-codex', baseUrl: 'https://example.test', allowedModels: [id] }];
+  seedSettings({});
+  const provider = {
+    api: 'openai-codex-responses',
+    models: [{ id, thinking: { mode: 'effort', efforts: ['high', 'persistent'] } }]
+  };
+  const getLevels = () => {
+    fs.writeFileSync(modelsPath, yaml.dump({ providers: { 'openai-codex': provider } }));
+    return modelRoleSettings.readOmpModelRoleSettings().thinkingLevelsByModel['openai-codex/' + id];
+  };
+  expect(getLevels()).toEqual(['high', 'persistent']);
+  provider.modelOverrides = { [id]: { reasoning: false } };
+  expect(getLevels()).toEqual([]);
+  provider.modelOverrides = { [id]: { api: 'openai-responses' } };
+  expect(getLevels()).toEqual(['high']);
+  provider.modelOverrides = { [id]: { thinking: { mode: 'effort', efforts: ['high'] } } };
+  expect(getLevels()).toEqual(['high']);
+});
+
 test('normalizes string chains to arrays and flags models outside enabled channels', () => {
   seedSettings({
     retry: {

@@ -29,6 +29,62 @@ describe('model-definition-schema', () => {
     expect(spec).not.toHaveProperty('cost');
   });
 
+  test('maps reasoningLevels to OMP efforts without treating selectors as effort levels', () => {
+    const { spec, warnings } = normalizeModelSpec({
+      id: 'custom',
+      reasoning: true,
+      reasoningLevels: ['off', 'auto', 'max', 'minimal', 'low', 'low', 'high', 'unknown']
+    });
+    expect(warnings).toEqual([]);
+    expect(spec).toEqual({
+      id: 'custom', reasoning: true,
+      thinking: { mode: 'effort', efforts: ['minimal', 'low', 'high', 'max'] }
+    });
+    expect(normalizeModelSpec({ id: 'custom', reasoning: true }).spec).not.toHaveProperty('thinking');
+    expect(normalizeModelSpec({ id: 'custom', reasoningLevels: ['off', 'auto'] }).spec)
+      .not.toHaveProperty('thinking');
+    const schema = getPublicModelFieldSchema();
+    expect(schema.thinkingEffortLevels).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent']);
+    expect(schema.thinkingSelectorLevels).toEqual([...schema.thinkingEffortLevels, 'off']);
+  });
+
+  test('persistent is an explicit OMP option and selector, never an inferred depth or defaultLevel', () => {
+    const id = 'gpt-6.3-astra';
+    const selector = id + ':persistent';
+    expect(splitModelSelector(selector)).toEqual({ modelId: id, thinkingLevel: 'persistent' });
+    expect(serializeModelSelector(id, 'persistent')).toBe(selector);
+    expect(normalizeModelSpec({ id, reasoningLevels: ['persistent', 'max', 'off', 'auto', 'ultra'] }).spec.thinking)
+      .toEqual({ mode: 'effort', efforts: ['max', 'persistent'] });
+    expect(normalizeModelSpec({ id, thinking: { mode: 'effort', minLevel: 'xhigh' } }).spec.thinking)
+      .toEqual({ mode: 'effort', efforts: ['xhigh', 'max'] });
+    expect(normalizeModelSpec({
+      id, thinking: { mode: 'effort', efforts: ['high', 'persistent'], defaultLevel: 'persistent' }
+    }).spec.thinking).toEqual({ mode: 'effort', efforts: ['high', 'persistent'] });
+  });
+
+  test('keeps native thinking ahead of aliases and preserves max through normalization', () => {
+    const thinking = { mode: 'effort', efforts: ['low', 'max'], defaultLevel: 'max', requiresEffort: true };
+    expect(normalizeModelSpec({ id: 'custom', reasoningLevels: ['medium'], thinking }).spec.thinking)
+      .toEqual(thinking);
+    expect(normalizeModelSpec({ id: 'custom', thinking: ['auto', 'off', 'max'] }).spec.thinking)
+      .toEqual({ mode: 'effort', efforts: ['max'] });
+    expect(normalizeModelSpec({ id: 'custom', thinking: { mode: 'effort', efforts: ['auto', 'off'] } }).spec)
+      .not.toHaveProperty('thinking');
+  });
+
+  test('respects disabled reasoning, manual mode and explicit effort subsets over defaults', () => {
+    const sources = {
+      builtin: { reasoning: true, thinking: { mode: 'effort', efforts: ['low', 'high', 'max'], defaultLevel: 'high' } }
+    };
+    const disabled = resolveModelDefinition({ id: 'local', reasoning: false }, sources);
+    expect(disabled.spec).toEqual({ id: 'local', reasoning: false });
+    expect(disabled.provenance).not.toHaveProperty('thinking');
+    expect(resolveModelDefinition({ id: 'local', metadataMode: 'manual' }, sources).spec).toEqual({ id: 'local' });
+    const narrowed = resolveModelDefinition({ id: 'local', reasoningLevels: ['low', 'max'] }, sources);
+    expect(narrowed.spec.thinking).toEqual({ mode: 'effort', efforts: ['low', 'max'] });
+    expect(narrowed.provenance['thinking.defaultLevel']).toBeUndefined();
+  });
+
   test('completes the OMP cost object only when pricing metadata exists', () => {
     expect(normalizeModelSpec({ id: 'priced', pricing: { input: 5, output: 30, cacheRead: 0.5 } }).spec.cost)
       .toEqual({ input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0 });

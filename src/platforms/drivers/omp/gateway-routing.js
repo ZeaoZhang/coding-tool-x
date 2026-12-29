@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { splitModelSelector } = require('../../../server/services/model-definition-schema');
 
 const MANAGED_PREFIX = 'ctx-';
 const SUPPORTED_PROVIDER_APIS = new Set([
@@ -215,7 +216,7 @@ function getDeclaredModelIds(channel = {}) {
 }
 
 function normalizeOmpModelId(value) {
-  return normalizeText(value).replace(/:(minimal|low|medium|high|xhigh|max|off)$/i, '');
+  return splitModelSelector(value).modelId;
 }
 
 function channelSupportsOmpModel(channel = {}, modelId = '') {

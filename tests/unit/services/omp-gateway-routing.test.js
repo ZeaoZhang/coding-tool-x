@@ -1,4 +1,5 @@
 const {
+  channelSupportsOmpModel,
   prepareManagedOmpChannels,
   resolveOmpFallbackRoutes
 } = require('../../../src/platforms/drivers/omp/gateway-routing');
@@ -23,6 +24,12 @@ function gateway(secret = 'routing-secret') {
 }
 
 describe('OMP gateway routing', () => {
+  it('matches a persistent selector to the original Astra model id', () => {
+    const channel = { allowedModels: ['gpt-6.3-astra:persistent'] };
+    expect(channelSupportsOmpModel(channel, 'gpt-6.3-astra')).toBe(true);
+    expect(channelSupportsOmpModel(channel, 'gpt-6-luna')).toBe(false);
+  });
+
   it.each(PROVIDER_APIS)('preserves the %s provider contract behind a local capability', (providerApi) => {
     const [managed] = prepareManagedOmpChannels([{
       id: `channel-${providerApi}`,

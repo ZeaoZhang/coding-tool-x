@@ -2,8 +2,11 @@
 
 const MODEL_SCHEMA_VERSION = 2;
 const MODEL_METADATA_MODES = ['auto', 'hybrid', 'manual'];
-const THINKING_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
-const THINKING_SELECTOR_LEVELS = [...THINKING_EFFORT_LEVELS, 'max', 'off'];
+// OMP only accepts ordinary depths in ranges and defaultLevel. Persistent
+// must be offered explicitly and selected per session or model role.
+const THINKING_DEPTH_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const THINKING_EFFORT_LEVELS = [...THINKING_DEPTH_LEVELS, 'persistent'];
+const THINKING_SELECTOR_LEVELS = [...THINKING_EFFORT_LEVELS, 'off'];
 const THINKING_MODES = [
   'effort',
   'budget',
@@ -117,6 +120,11 @@ const MANAGEMENT_FIELDS = new Set([
   'defaultThinkingLevel',
   'passthrough'
 ]);
+// Recognized inputs that are consumed or discarded before writing a native model.
+const MODEL_INPUT_FIELDS = new Set([
+  'limit', 'pricing', 'context_window', 'max_tokens', 'reasoningLevels',
+  'provider', 'selector', 'sourceId', 'toolTypes'
+]);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -173,12 +181,11 @@ function compactObject(value = {}) {
 
 function splitModelSelector(value = '') {
   const raw = String(value || '').trim();
-  const match = raw.match(/:(minimal|low|medium|high|xhigh|max|off)$/i);
-  if (!match) return { modelId: raw, thinkingLevel: null };
-  return {
-    modelId: raw.slice(0, -match[0].length),
-    thinkingLevel: match[1].toLowerCase()
-  };
+  const colon = raw.lastIndexOf(':');
+  const level = raw.slice(colon + 1).toLowerCase();
+  return colon >= 0 && THINKING_SELECTOR_LEVELS.includes(level)
+    ? { modelId: raw.slice(0, colon), thinkingLevel: level }
+    : { modelId: raw, thinkingLevel: null };
 }
 
 function serializeModelSelector(modelId, thinkingLevel) {
@@ -233,34 +240,33 @@ function normalizeCost(value) {
   };
 }
 
+function normalizeThinkingEfforts(values) {
+  if (!Array.isArray(values)) return [];
+  const levels = new Set(values.filter(item => typeof item === 'string').map(item => item.trim().toLowerCase()));
+  // OMP uses the first effort as the lowest available setting. off/auto are selectors.
+  return THINKING_EFFORT_LEVELS.filter(level => levels.has(level));
+}
+
 function normalizeThinking(value) {
-  if (Array.isArray(value)) {
-    const efforts = [...new Set(value.map(item => String(item || '').trim()).filter(item => THINKING_EFFORT_LEVELS.includes(item)))];
-    return efforts.length > 0 ? { mode: 'effort', efforts } : undefined;
+  if (typeof value === 'string' || Array.isArray(value)) {
+    value = { mode: 'effort', efforts: Array.isArray(value) ? value : [value] };
   }
-  if (typeof value === 'string') {
-    const level = value.trim();
-    return THINKING_EFFORT_LEVELS.includes(level) ? { mode: 'effort', efforts: [level] } : undefined;
+  if (!isPlainObject(value) || !THINKING_MODES.includes(value.mode)) return undefined;
+  let levels = value.efforts ?? value.levels;
+  if (levels === undefined && (value.minLevel !== undefined || value.maxLevel !== undefined)) {
+    const min = value.minLevel === undefined ? 0 : THINKING_DEPTH_LEVELS.indexOf(value.minLevel);
+    const max = value.maxLevel === undefined ? THINKING_DEPTH_LEVELS.length - 1 : THINKING_DEPTH_LEVELS.indexOf(value.maxLevel);
+    if (min >= 0 && max >= min) levels = THINKING_DEPTH_LEVELS.slice(min, max + 1);
   }
-  if (!isPlainObject(value)) return undefined;
-  const mode = THINKING_MODES.includes(value.mode) ? value.mode : undefined;
-  if (!mode) return undefined;
-  const efforts = Array.isArray(value.efforts || value.levels)
-    ? [...new Set((value.efforts || value.levels)
-      .map(item => String(item || '').trim())
-      .filter(item => THINKING_EFFORT_LEVELS.includes(item)))]
-    : undefined;
-  const defaultLevel = THINKING_EFFORT_LEVELS.includes(value.defaultLevel) ? value.defaultLevel : undefined;
-  const minLevel = THINKING_EFFORT_LEVELS.includes(value.minLevel) ? value.minLevel : undefined;
-  const maxLevel = THINKING_EFFORT_LEVELS.includes(value.maxLevel) ? value.maxLevel : undefined;
+  const efforts = normalizeThinkingEfforts(levels);
+  if (!efforts.length) return undefined;
   return compactObject({
-    mode,
-    efforts: efforts?.length ? efforts : undefined,
-    defaultLevel,
-    minLevel: efforts?.length ? undefined : minLevel,
-    maxLevel: efforts?.length ? undefined : maxLevel,
-    levels: Array.isArray(value.levels) ? cloneValue(value.levels) : undefined,
+    mode: value.mode,
+    efforts,
+    defaultLevel: THINKING_DEPTH_LEVELS.includes(value.defaultLevel) && efforts.includes(value.defaultLevel)
+      ? value.defaultLevel : undefined,
     effortMap: isPlainObject(value.effortMap) ? cloneValue(value.effortMap) : undefined,
+    requiresEffort: typeof value.requiresEffort === 'boolean' ? value.requiresEffort : undefined,
     supportsDisplay: typeof value.supportsDisplay === 'boolean' ? value.supportsDisplay : undefined
   });
 }
@@ -290,7 +296,7 @@ function extractPassthrough(value) {
   if (!isPlainObject(value)) return {};
   const result = isPlainObject(value.passthrough) ? cloneValue(value.passthrough) : {};
   for (const [key, item] of Object.entries(value)) {
-    if (!MODEL_FIELDS[key] && !MANAGEMENT_FIELDS.has(key) && key !== 'limit' && key !== 'pricing') {
+    if (!MODEL_FIELDS[key] && !MANAGEMENT_FIELDS.has(key) && !MODEL_INPUT_FIELDS.has(key)) {
       result[key] = cloneValue(item);
     }
   }
@@ -322,7 +328,7 @@ function normalizeModelSpec(value = {}, fallbackId = '') {
   const warnings = [];
   const source = isPlainObject(value) ? value : {};
   for (const key of Object.keys(source)) {
-    if (!MODEL_FIELDS[key] && !MANAGEMENT_FIELDS.has(key) && key !== 'limit' && key !== 'pricing') {
+    if (!MODEL_FIELDS[key] && !MANAGEMENT_FIELDS.has(key) && !MODEL_INPUT_FIELDS.has(key)) {
       warnings.push(`${key} is not supported by the current coding-tool-x schema`);
     }
   }
@@ -337,14 +343,15 @@ function normalizeModelSpec(value = {}, fallbackId = '') {
     : undefined;
   const api = source.api === undefined || MODEL_APIS.includes(source.api) ? source.api : undefined;
   if (source.api !== undefined && api === undefined) warnings.push('api has an invalid value');
+  const thinking = normalizeThinking(source.thinking ?? source.reasoningLevels);
 
   const spec = compactObject({
     id: modelId,
     name: typeof source.name === 'string' && source.name.trim() ? source.name.trim() : undefined,
     api,
     baseUrl: typeof source.baseUrl === 'string' && source.baseUrl.trim() ? source.baseUrl.trim() : undefined,
-    reasoning: typeof source.reasoning === 'boolean' ? source.reasoning : undefined,
-    thinking: normalizeThinking(source.thinking),
+    reasoning: typeof source.reasoning === 'boolean' ? source.reasoning : (thinking ? true : undefined),
+    thinking: source.reasoning === false ? undefined : thinking,
     input: input?.length ? input : undefined,
     supportsTools: typeof source.supportsTools === 'boolean' ? source.supportsTools : undefined,
     cost: normalizeCost(source.cost || legacyPricing),
@@ -364,7 +371,8 @@ function normalizeModelSpec(value = {}, fallbackId = '') {
   invalidWhenPresent('name', typeof source.name === 'string');
   invalidWhenPresent('baseUrl', typeof source.baseUrl === 'string');
   invalidWhenPresent('reasoning', typeof source.reasoning === 'boolean');
-  invalidWhenPresent('thinking', spec.thinking !== undefined);
+  invalidWhenPresent('thinking', thinking !== undefined);
+  if (source.thinking?.defaultLevel === 'persistent') warnings.push('thinking.defaultLevel has an invalid value');
   invalidWhenPresent('input', Array.isArray(source.input) && source.input.length > 0 && spec.input !== undefined);
   invalidWhenPresent('supportsTools', typeof source.supportsTools === 'boolean');
   invalidWhenPresent('cost', isPlainObject(source.cost) && spec.cost !== undefined);
@@ -390,8 +398,7 @@ function normalizeCatalogModelList(value) {
   const warnings = [];
   for (const rawModel of Array.isArray(value) ? value : []) {
     const rawId = String(rawModel?.id || rawModel?.name || '').trim();
-    const { provider: _provider, selector: _selector, ...modelFields } = isPlainObject(rawModel) ? rawModel : {};
-    const normalized = normalizeModelSpec(modelFields, rawId);
+    const normalized = normalizeModelSpec(rawModel, rawId);
     if (!normalized.spec?.id) continue;
     warnings.push(...normalized.warnings.map(message => `${normalized.spec.id}: ${message}`));
     const key = normalized.spec.id.toLowerCase();
@@ -483,6 +490,16 @@ function resolveModelDefinition(definition, sources = {}) {
     markProvenance(provenance, catalog.spec, 'omp-catalog');
   }
   markProvenance(provenance, explicit.spec, 'explicit');
+  if (spec?.reasoning === false) {
+    delete spec.thinking;
+    for (const key of Object.keys(provenance)) {
+      if (key === 'thinking' || key.startsWith('thinking.')) delete provenance[key];
+    }
+  } else if (spec?.thinking?.defaultLevel && !spec.thinking.efforts.includes(spec.thinking.defaultLevel)) {
+    // A narrower explicit effort list can invalidate a default inherited from the catalog.
+    delete spec.thinking.defaultLevel;
+    delete provenance['thinking.defaultLevel'];
+  }
   return {
     schemaVersion: MODEL_SCHEMA_VERSION,
     metadataMode: mode,
@@ -559,6 +576,7 @@ module.exports = {
   getPublicModelFieldSchema,
   isPlainObject,
   mergeModelSpecs,
+  normalizeThinkingEfforts,
   normalizeModelSpec,
   normalizeCatalogModelList,
   normalizeProviderConfig,

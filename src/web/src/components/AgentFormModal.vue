@@ -145,7 +145,8 @@
             <n-form-item label="模型" path="model">
               <n-input
                 v-if="isTextModelPlatform"
-                v-model:value="formData.model"
+                :value="formData.model"
+                @update:value="setTextModel"
                 :placeholder="isOmpPlatform ? '@default、@review 或 provider/model；多个候选用逗号分隔' : 'gpt-5, claude-sonnet-4, openrouter/model'"
               />
               <n-select
@@ -254,6 +255,10 @@ const props = defineProps({
     type: String,
     default: null
   },
+  ompThinkingLevels: {
+    type: Object,
+    default: () => ({})
+  },
   platform: {
     type: String,
     default: 'claude'
@@ -329,15 +334,31 @@ const permissionOptions = [
   { label: '严格 (strict)', value: 'strict' }
 ]
 
-const ompThinkingOptions = [
+function setTextModel(model) {
+  formData.value.model = model
+  if (isOmpPlatform.value && formData.value.thinkingLevel === 'persistent'
+    && !ompThinkingOptions.value.some(option => option.value === 'persistent')) {
+    formData.value.thinkingLevel = ''
+  }
+}
+
+const ompThinkingChoices = [
   { label: 'Off', value: 'off' },
   { label: 'Minimal', value: 'minimal' },
   { label: 'Low', value: 'low' },
   { label: 'Medium', value: 'medium' },
   { label: 'High', value: 'high' },
   { label: 'XHigh', value: 'xhigh' },
-  { label: 'Max', value: 'max' }
+  { label: 'Max', value: 'max' },
+  { label: 'Persistent', value: 'persistent' }
 ]
+
+const ompThinkingOptions = computed(() => {
+  const levels = props.ompThinkingLevels[String(formData.value.model || '').trim()]
+  return ompThinkingChoices.filter(({ value }) =>
+    value === 'off' || (Array.isArray(levels) ? levels.includes(value) : value !== 'persistent')
+  )
+})
 
 const configModeOptions = [
   { label: '仅描述', value: 'none' },

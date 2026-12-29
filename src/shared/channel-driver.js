@@ -37,12 +37,20 @@ function isSecretKey(key) {
   return SECRET_KEYS.has(key) || /token|secret|password|credential/i.test(key);
 }
 
-function sanitizeValue(value) {
-  if (Array.isArray(value)) return value.map(sanitizeValue);
+// Model token limits and wire-format flags are public metadata. Only allow
+// their exact names and value types through the credential filter.
+function isModelTokenField(key, value) {
+  if (key === 'maxTokens' || key === 'max_tokens') return Number.isSafeInteger(value) && value > 0;
+  if (key === 'omitMaxOutputTokens' || key === 'alwaysSendMaxTokens') return typeof value === 'boolean';
+  return key === 'maxTokensField' && (value === 'max_tokens' || value === 'max_completion_tokens');
+}
+
+function sanitizeValue(value, modelConfig = false) {
+  if (Array.isArray(value)) return value.map(item => sanitizeValue(item, modelConfig));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value)
-    .filter(([key]) => !isSecretKey(key))
-    .map(([key, child]) => [key, sanitizeValue(child)]));
+    .filter(([key, child]) => !isSecretKey(key) || (modelConfig && isModelTokenField(key, child)))
+    .map(([key, child]) => [key, sanitizeValue(child, modelConfig)]));
 }
 
 function sanitizeChannel(channel) {
@@ -51,7 +59,7 @@ function sanitizeChannel(channel) {
   const extra = {};
   for (const [key, value] of Object.entries(channel)) {
     if (isSecretKey(key)) continue;
-    if (COMMON_KEYS.has(key)) common[key] = sanitizeValue(value);
+    if (COMMON_KEYS.has(key)) common[key] = sanitizeValue(value, key === 'models' || key === 'providerConfig');
     else extra[key] = sanitizeValue(value);
   }
   if (Object.keys(extra).length) common.extra = extra;

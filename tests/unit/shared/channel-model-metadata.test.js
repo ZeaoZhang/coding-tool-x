@@ -3,6 +3,7 @@
 const {
   resolveChannelCatalogMetadata
 } = require('../../../src/shared/channel-model-metadata');
+const { MODEL_METADATA } = require('../../../src/config/model-metadata');
 
 describe('resolveChannelCatalogMetadata', () => {
   test('resolves requested model IDs against the packaged snapshot', () => {
@@ -43,7 +44,7 @@ describe('resolveChannelCatalogMetadata', () => {
     ]);
   });
 
-  test('matches runtime IDs against catalog display names with release suffixes', () => {
+  test('matches the originating provider when multiple providers mirror a release-suffixed display name', () => {
     const result = resolveChannelCatalogMetadata({
       model: 'deepseek-v4.1-flash',
       allowedModels: ['deepseek-v4.1-flash']
@@ -52,11 +53,26 @@ describe('resolveChannelCatalogMetadata', () => {
     expect(result.models).toEqual([
       expect.objectContaining({
         id: 'deepseek-v4.1-flash',
-        name: 'DeepSeek V4.1 Flash 1017',
+        sourceId: 'deepseek/deepseek-flash',
+        name: MODEL_METADATA['deepseek/deepseek-flash'].name,
+        pricing: MODEL_METADATA['deepseek/deepseek-flash'].pricing,
         limit: { context: 1048576, output: 393216 },
         reasoning: true
       })
     ]);
+  });
+
+  test('uses the requested provider for a mirrored display name without changing the runtime ID', () => {
+    const result = resolveChannelCatalogMetadata({
+      providerKey: 'minimax',
+      model: 'deepseek-v4.1-flash'
+    });
+    expect(result.models).toEqual([expect.objectContaining({
+      id: 'deepseek-v4.1-flash',
+      sourceId: 'minimax/DeepSeek-Flash',
+      pricing: MODEL_METADATA['minimax/DeepSeek-Flash'].pricing
+    })]);
+    expect(resolveChannelCatalogMetadata({ model: 'deepseek-v4' }).models).toEqual([]);
   });
 
   test('falls back to the provider catalog when no model IDs are requested', () => {

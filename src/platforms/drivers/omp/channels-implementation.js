@@ -17,6 +17,8 @@ const {
   normalizeProviderApi
 } = require('./native-config-implementation');
 const { resolveChannelCatalogMetadata } = require('../../../shared/channel-model-metadata');
+const { normalizeCatalogModelList, splitModelSelector } = require('../../../server/services/model-definition-schema');
+const { applyOmpPersistentThinking } = require('./model-thinking');
 const {
   createSkippedResult,
   isLocalProxyBaseUrl,
@@ -24,8 +26,6 @@ const {
   resolveExistingActiveChannel,
   upsertSyncedChannels
 } = require('../../../server/services/channel-sync-utils');
-
-const OMP_THINKING_SUFFIX_RE = /:(minimal|low|medium|high|xhigh|max|off)$/i;
 
 let configuredState = {
   channels: PATHS.channels?.omp,
@@ -417,7 +417,7 @@ function isGeneratedOmpBaseUrl(value = '') {
 }
 
 function normalizeOmpModelId(value = '') {
-  return String(value || '').trim().replace(OMP_THINKING_SUFFIX_RE, '');
+  return splitModelSelector(value).modelId;
 }
 
 function pushUnique(values, value) {
@@ -736,7 +736,14 @@ function buildOmpSyncCandidate(modelsConfig, selection, channels, options = {}) 
 
 
 function getCatalogMetadata(input = {}) {
-  return resolveChannelCatalogMetadata({ ...input, toolType: 'omp' });
+  const catalog = resolveChannelCatalogMetadata({ ...input, toolType: 'omp' });
+  const { models, warnings } = normalizeCatalogModelList(catalog.models);
+  const providerId = normalizeProviderId(input.providerKey);
+  return {
+    ...catalog,
+    models: models.map(model => applyOmpPersistentThinking(model, providerId, input.providerApi)),
+    warnings: [...catalog.warnings, ...warnings]
+  };
 }
 
 function syncCurrentOmpChannel(options = {}) {

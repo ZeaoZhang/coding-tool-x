@@ -1,6 +1,7 @@
 'use strict';
 
 const { calculateUsageCost } = require('../../../src/server/services/usage-log-utils');
+const geminiPricing = require('../../../src/config/model-metadata.json').models['gemini-2.5-pro'].pricing;
 
 const calculateCodexCost = (model, tokens) => calculateUsageCost('codex', model, tokens);
 const calculateOpenCodeCost = (model, tokens) => calculateUsageCost('opencode', model, tokens);
@@ -24,12 +25,12 @@ describe('proxy cost calculation', () => {
     })).toBeCloseTo(35.5, 8);
   });
 
-  test('Gemini fallback pricing uses refreshed Gemini 2.5 Pro rates', () => {
+  test('Gemini fallback pricing uses the packaged Gemini 2.5 Pro rates', () => {
     expect(calculateGeminiCost('gemini-2.5-pro-custom', {
       input: 1000000,
       output: 1000000,
       cacheRead: 1000000
-    })).toBeCloseTo(11.375, 8);
+    })).toBeCloseTo(geminiPricing.input + geminiPricing.output + geminiPricing.cacheRead, 8);
   });
 
   test('OMP prices input, output, reasoning and cached tokens separately', () => {
@@ -82,6 +83,6 @@ describe('proxy cost calculation', () => {
       candidatesTokenCount: 1000000,
       thoughtsTokenCount: 100000,
       totalTokenCount: 2100000
-    })).toBeCloseTo(12.025, 8);
+    })).toBeCloseTo(0.8 * geminiPricing.input + 0.2 * geminiPricing.cacheRead + 1.1 * geminiPricing.output, 8);
   });
 });

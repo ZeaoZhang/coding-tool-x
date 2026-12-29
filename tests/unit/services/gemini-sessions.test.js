@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const geminiPricing = require('../../../src/config/model-metadata.json').models['gemini-2.5-pro'].pricing;
 
 let testDir;
 let homeDir;
@@ -55,7 +56,11 @@ beforeEach(() => {
     loaded: true,
     exports: {
       HOME_DIR: homeDir,
-      PATHS: { base: testDir, sessionHistoryIndex: path.join(testDir, 'session-history.sqlite') },
+      PATHS: {
+        base: testDir,
+        configFile: path.join(testDir, 'config.json'),
+        sessionHistoryIndex: path.join(testDir, 'session-history.sqlite')
+      },
       NATIVE_PATHS: {
         claude: { projects: path.join(testDir, '.claude', 'projects') },
         codex: { config: path.join(testDir, '.codex', 'config.toml') },
@@ -74,6 +79,9 @@ beforeEach(() => {
     }
   };
 
+  writeJson(path.join(testDir, 'config.json'), {});
+  delete require.cache[require.resolve('../../../src/config/loader')];
+  delete require.cache[require.resolve('../../../src/server/utils/pricing')];
   delete require.cache[require.resolve('../../../src/server/services/session-history-index')];
   delete require.cache[require.resolve('../../../src/platforms/session-history-adapters')];
   delete require.cache[require.resolve('../../../src/platforms/drivers/gemini/session-history-adapter')];
@@ -91,6 +99,8 @@ afterEach(() => {
     '../../../src/server/services/session-history-index',
     '../../../src/platforms/session-history-adapters',
     '../../../src/platforms/drivers/gemini/session-history-adapter',
+    '../../../src/server/utils/pricing',
+    '../../../src/config/loader',
     '../../../src/config/paths',
     '../../../src/platforms/drivers/gemini/config'
   ].forEach((mod) => {
@@ -324,7 +334,15 @@ describe('gemini-sessions project discovery and querying', () => {
     expect(descriptors.map(descriptor => descriptor.sessionId)).toEqual([sessionId, sessionId]);
   });
 
-  test('reads, normalizes, searches, and returns recent Gemini sessions', async () => {
+  test.each([
+    { tariff: 'packaged', cost: 20 * (geminiPricing.input + geminiPricing.output) / 1000000 },
+    { tariff: 'custom', pricing: { input: 1.25, output: 10, cacheRead: 0.125 }, cost: 0.000225 }
+  ])('reads, normalizes, searches, and returns recent Gemini sessions with $tariff pricing', async ({ pricing, cost }) => {
+    if (pricing) {
+      writeJson(path.join(testDir, 'config.json'), {
+        modelMetadataOverrides: { 'gemini-2.5-pro': { pricing } }
+      });
+    }
     const projectPath = path.join(homeDir, 'workspace', 'notes-app');
     fs.mkdirSync(projectPath, { recursive: true });
     const projectHash = hashPath(projectPath);
@@ -372,7 +390,7 @@ describe('gemini-sessions project discovery and querying', () => {
       model: 'gemini-2.5-pro',
       source: 'gemini'
     }));
-    expect(allSessions[1].cost).toBeCloseTo(0.000225, 8);
+    expect(allSessions[1].cost).toBeCloseTo(cost, 8);
 
     expect(await geminiSessions.getProjectSessions(projectHash)).toEqual([
       {

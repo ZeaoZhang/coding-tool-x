@@ -90,6 +90,7 @@ const CHANNEL_EXTENSION_FIELDS = [
 ]
 const MODEL_INPUT_TYPES = ['text', 'image']
 const REASONING_EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const OMP_EFFORT_LEVELS = [...REASONING_EFFORT_LEVELS.filter(level => level !== 'off'), 'persistent']
 const MODEL_METADATA_HINT = '留空的字段写入时回退 Models.dev 离线快照；普通保存不会启动网络或模型命令。'
 
 function normalizeChannel(channel) {
@@ -192,6 +193,36 @@ function readModelLimitFields(model = {}) {
   }
 }
 
+// Older channel forms saved entire Models.dev records. Convert their aliases
+// before merging so an edited limit or effort list still wins on refresh.
+function ompEditorModel(value) {
+  if (typeof value === 'string') return { id: value }
+  const { provider, sourceId, toolTypes, limit, pricing, reasoningLevels, ...model } = value || {}
+  if (limit) {
+    const { contextWindow, maxTokens } = readModelLimitFields(value)
+    if (contextWindow !== undefined) model.contextWindow = contextWindow
+    if (maxTokens !== undefined) model.maxTokens = maxTokens
+  }
+  if (pricing && !model.cost) {
+    model.cost = {
+      input: pricing.input ?? 0,
+      output: pricing.output ?? 0,
+      cacheRead: pricing.cacheRead ?? pricing.cache_read ?? 0,
+      cacheWrite: pricing.cacheWrite ?? pricing.cache_write ?? pricing.cacheCreation ?? 0
+    }
+  }
+  if (!model.thinking && Array.isArray(reasoningLevels)) {
+    const levels = reasoningLevels.map(level => String(level).trim().toLowerCase())
+    const efforts = OMP_EFFORT_LEVELS.filter(level => levels.includes(level))
+    if (efforts.length) {
+      model.reasoning ??= true
+      model.thinking = { mode: 'effort', efforts }
+    }
+  }
+  if (model.reasoning === false) delete model.thinking
+  return model
+}
+
 function validateModelDefinitionsJson(value) {
   try {
     const parsed = parseModelDefinitions(value)
@@ -257,6 +288,13 @@ function validateOpenCodeModelDefinitionsJson(value) {
     return parseError.message
   }
   return ''
+}
+
+function validateOmpModelDefinitionsJson(value) {
+  const error = validateModelDefinitionsJson(value)
+  if (error) return error
+  const invalid = parseModelDefinitions(value).find(model => model.thinking?.defaultLevel === 'persistent')
+  return invalid ? `${invalid.id} 的 defaultLevel 不能为 persistent，请在模型角色中选择持久模式` : ''
 }
 
 function mergeModelDefinitions(definitions = [], modelIds = []) {
@@ -2142,8 +2180,9 @@ const channelPanelFactories = {
         ]
       },
       buildModelMetadataSection({
-        description: '自动获取后可直接修改；保存时以当前内容覆盖自动结果',
-        placeholder: '[\n  { "id": "gpt-5.5", "reasoning": true, "contextWindow": 1050000 }\n]'
+        description: '用 thinking.efforts 声明可选档位。GPT-6.3 Astra 在 openai-codex 的 Codex Responses 渠道可选 persistent，defaultLevel 仍用普通档位。',
+        validate: validateOmpModelDefinitionsJson,
+        placeholder: '[\n  {\n    "id": "gpt-6.3-astra",\n    "reasoning": true,\n    "thinking": {\n      "mode": "effort",\n      "efforts": ["low", "medium", "high", "xhigh", "max"],\n      "defaultLevel": "high"\n    }\n  }\n]'
       }),
       {
         title: '模型重定向',
@@ -2224,8 +2263,8 @@ const channelPanelFactories = {
       speedTestModel: channel.speedTestModel || '',
       modelRedirects: channel.modelRedirects || [],
       allowedModels: channel.allowedModels || [],
-      modelMetadataMode: 'hybrid',
-      modelDefinitionsJson: formatJson(channel.models || [], []),
+      modelMetadataMode: channel.modelMetadataMode || 'hybrid',
+      modelDefinitionsJson: formatJson(Array.isArray(channel.models) ? channel.models.map(ompEditorModel) : [], []),
       providerConfigJson: formatJson(channel.providerConfig || {}, {}),
       modelMetadataFetching: false,
       modelMetadataStatus: '',
@@ -2317,9 +2356,11 @@ const channelPanelFactories = {
       }
     },
     fetchModelMetadataForChannel: async (form) => {
-      const providerKey = String(form.providerKey || '').trim()
+      const nativeOAuth = isOAuthForm(form) && !isOmpOAuthGatewayForm(form)
+      const providerKey = String((nativeOAuth && (form.oauthProviderId || form.authRef?.providerId)) || form.providerKey || '').trim()
       const allowedModels = Array.isArray(form.allowedModels) ? form.allowedModels : []
       const result = await fetchOmpCatalogMetadata(providerKey, {
+        providerApi: nativeOAuth && providerKey === 'openai-codex' ? 'openai-codex-responses' : form.providerApi,
         model: form.model || null,
         speedTestModel: form.speedTestModel || null,
         allowedModels,
@@ -2332,12 +2373,21 @@ const channelPanelFactories = {
             ))
             : [])
       })
-      const existing = parseModelDefinitions(form.modelDefinitionsJson)
+      const existing = parseModelDefinitions(form.modelDefinitionsJson).map(ompEditorModel)
       const byId = new Map((result.models || []).map(model => [String(model.id || '').toLowerCase(), model]))
       for (const model of existing) {
-        const key = String(model.id || '').toLowerCase()
-        const catalogModel = byId.get(key) || {}
-        byId.set(key, { ...catalogModel, ...model })
+        const id = String(model.id || '').trim().replace(/:(minimal|low|medium|high|xhigh|max|persistent|off)$/i, '')
+        const key = id.toLowerCase()
+        const catalogModel = model.metadataMode === 'manual' ? undefined : byId.get(key)
+        const merged = { ...catalogModel, ...model, id }
+        const efforts = catalogModel?.thinking?.efforts
+        const saved = model.thinking?.efforts
+        if (efforts?.includes('persistent') && model.thinking?.mode === 'effort' && Array.isArray(saved)
+          && saved.length === efforts.length - 1 && saved.every((level, i) => level === efforts[i])) {
+          merged.thinking = { ...model.thinking, efforts }
+        }
+        if (merged.reasoning === false) delete merged.thinking
+        byId.set(key, merged)
       }
       form.modelDefinitionsJson = formatJson([...byId.values()].filter(model => model.id), [])
       form.modelMetadataMode = 'hybrid'
@@ -2377,8 +2427,8 @@ const channelPanelFactories = {
           allowedModels: form.allowedModels || [],
           balanceToken: authPayload.balanceToken,
           balanceUserId: authPayload.balanceUserId,
-          models: parseModelDefinitions(form.modelDefinitionsJson),
-          modelMetadataMode: 'hybrid',
+          models: parseModelDefinitions(form.modelDefinitionsJson).map(ompEditorModel),
+          modelMetadataMode: form.modelMetadataMode || 'hybrid',
           providerConfig: Object.prototype.hasOwnProperty.call(authPayload, 'transport')
             ? { ...providerConfig, transport: authPayload.transport }
             : providerConfig
@@ -2407,8 +2457,8 @@ const channelPanelFactories = {
           allowedModels: form.allowedModels || [],
           balanceToken: authPayload.balanceToken,
           balanceUserId: authPayload.balanceUserId,
-          models: parseModelDefinitions(form.modelDefinitionsJson),
-          modelMetadataMode: 'hybrid',
+          models: parseModelDefinitions(form.modelDefinitionsJson).map(ompEditorModel),
+          modelMetadataMode: form.modelMetadataMode || 'hybrid',
           providerConfig: Object.prototype.hasOwnProperty.call(authPayload, 'transport')
             ? { ...providerConfig, transport: authPayload.transport }
             : providerConfig

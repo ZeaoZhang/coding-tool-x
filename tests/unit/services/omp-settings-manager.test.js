@@ -1013,6 +1013,71 @@ describe('omp-settings-manager OMP models.yml sync', () => {
     );
   });
 
+  test('writes native thinking for legacy catalog rows, aliases and unedited models in direct and gateway mode', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const channel = {
+      id: 'channel-pro', providerKey: 'openai_pro', providerApi: 'openai-responses',
+      baseUrl: 'https://example.test/v1', model: 'gpt-6-luna:max',
+      allowedModels: ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+      models: [
+        {
+          id: 'gpt-6-luna', provider: 'openai', sourceId: 'openai/gpt-6-luna', toolTypes: ['omp'],
+          limit: { context: 64000, output: 32000 }, pricing: { input: 2, output: 5, cacheCreation: 3 },
+          reasoning: true
+        },
+        { id: 'gpt-6.2-sol', reasoning: true, reasoningLevels: ['off', 'auto', 'low', 'max'] },
+        { id: 'local', reasoning: true, thinking: { mode: 'effort', efforts: ['high', 'max'], defaultLevel: 'max' } }
+      ]
+    };
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+    for (const options of [{ direct: true }, { gateway: { host: '127.0.0.1', port: 20092, secret: 'test' } }]) {
+      const target = manager.writeManagedOmpProviders([channel], options);
+      const config = yaml.load(fs.readFileSync(target, 'utf8'));
+      const providerId = options.direct ? 'openai_pro' : 'ctx-openai_pro';
+      const models = config.providers[providerId].models;
+      expect(models).toHaveLength(4);
+      const byId = Object.fromEntries(models.map(model => [model.id, model]));
+      expect(byId['gpt-6-luna']).toMatchObject({
+        contextWindow: 64000, maxTokens: 32000, cost: { input: 2, output: 5, cacheWrite: 3, cacheRead: 0 },
+        thinking: { mode: 'effort', efforts, defaultLevel: 'medium' }
+      });
+      expect(byId['gpt-6.2-sol'].thinking).toEqual({ mode: 'effort', efforts: ['low', 'max'] });
+      expect(byId['gpt-6.3-astra'].thinking).toEqual({ mode: 'effort', efforts, defaultLevel: 'high' });
+      expect(byId.local).toEqual(channel.models[2]);
+      for (const model of models) {
+        for (const key of ['provider', 'toolTypes', 'sourceId', 'limit', 'pricing', 'reasoningLevels']) {
+          expect(model).not.toHaveProperty(key);
+        }
+      }
+      expect(manager.getLastManagedOmpSyncResult().warnings).toEqual([]);
+      expect(manager.getLastManagedOmpSyncResult().managedDefaultModel).toBe(`${providerId}/gpt-6-luna:max`);
+    }
+  });
+
+  test('preserves Astra persistent separately from its normal default and only enables it for the resolved Codex provider', () => {
+    const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
+    const id = 'gpt-6.3-astra';
+    const channel = {
+      id: 'codex-direct', providerKey: 'openai-codex', providerApi: 'openai-codex-responses',
+      baseUrl: 'https://example.test', model: id + ':persistent', allowedModels: [id]
+    };
+    const target = manager.writeManagedOmpProviders([channel], { direct: true });
+    const provider = yaml.load(fs.readFileSync(target, 'utf8')).providers['openai-codex'];
+    expect(provider.models).toHaveLength(1);
+    expect(provider.models[0]).toMatchObject({
+      id, reasoning: true,
+      thinking: { mode: 'effort', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], defaultLevel: 'high' }
+    });
+    const settings = yaml.load(fs.readFileSync(paths.settings, 'utf8'));
+    expect(settings.enabledModels).toEqual(['openai-codex/' + id]);
+    expect(settings.modelRoles.default).toBe('openai-codex/' + id + ':persistent');
+    const restricted = manager.normalizeModels({ ...channel, models: [{ id, reasoningLevels: ['low', 'max'] }] });
+    expect(restricted[0].thinking.efforts).toEqual(['low', 'max']);
+    const managed = manager.buildManagedModelsConfig([{ ...channel, models: provider.models }], { providers: {} });
+    expect(managed.providers['ctx-openai-codex'].models[0].thinking.efforts).not.toContain('persistent');
+    expect(provider.models[0].thinking.efforts).toContain('persistent');
+  });
+
   test('round-trips complete model and provider-level OMP parameters', () => {
     const manager = require('../../../src/platforms/drivers/omp/native-config-implementation');
     const target = manager.writeManagedOmpProviders([{
