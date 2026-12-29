@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeModelSpec } = require('../server/services/model-definition-schema');
+const { normalizeModelSpec, splitModelSelector } = require('../server/services/model-definition-schema');
 const { MODEL_METADATA, MODEL_ALIASES, METADATA_SOURCE } = require('../config/model-metadata');
 
 /**
@@ -137,6 +137,7 @@ function catalogModelId(value) {
 }
 
 function collectCatalogModelIds({
+  toolType = '',
   model = '',
   speedTestModel = '',
   allowedModels = [],
@@ -152,7 +153,8 @@ function collectCatalogModelIds({
     ...(Array.isArray(allowedModels) ? allowedModels : []),
     ...(Array.isArray(availableModels) ? availableModels : [])
   ]) {
-    const id = catalogModelId(value);
+    const requestedId = catalogModelId(value);
+    const id = toolType === 'omp' ? splitModelSelector(requestedId).modelId : requestedId;
     if (!id) continue;
     const key = id.toLowerCase();
     if (seen.has(key)) continue;
@@ -162,25 +164,31 @@ function collectCatalogModelIds({
   return ids;
 }
 
-function findCatalogEntryByDisplayName(requestedId) {
+function findCatalogEntryByDisplayName(requestedId, provider) {
   const key = normalizeCatalogLookupKey(requestedId);
   if (!key) return null;
-  const exact = CATALOG_ENTRIES.find(entry => entry.normalizedName === key);
-  if (exact) return exact;
+  const exact = CATALOG_ENTRIES.filter(entry => entry.normalizedName === key);
   // Catalog display names may carry a release suffix (for example
   // "DeepSeek V4.1 Flash 1017") while the runtime model ID omits it.
-  const prefixed = CATALOG_ENTRIES.filter(entry => entry.normalizedName.startsWith(`${key}-`));
-  return prefixed.length === 1 ? prefixed[0] : null;
+  const matches = exact.length ? exact : CATALOG_ENTRIES.filter(entry => entry.normalizedName.startsWith(`${key}-`));
+  if (matches.length < 2) return matches[0] || null;
+  // Several providers may mirror one release at different prices. Never
+  // choose by snapshot order or guess between distinct model variants.
+  if (matches.some(entry => entry.normalizedName !== matches[0].normalizedName)) return null;
+  const scoped = matches.filter(entry => entry.metadata.provider === provider);
+  if (scoped.length === 1) return scoped[0];
+  const original = matches.filter(entry => key.startsWith(`${entry.metadata.provider}-`));
+  return original.length === 1 ? original[0] : null;
 }
 
-function findCatalogEntry(requestedId) {
+function findCatalogEntry(requestedId, provider) {
   const id = String(requestedId || '').trim().toLowerCase();
   if (!id) return null;
   return CATALOG_ENTRY_BY_ID.get(id)
     || CATALOG_ENTRIES.find(entry => String(entry.metadata.sourceId || '').toLowerCase() === id)
     || CATALOG_ENTRY_BY_ALIAS.get(id)
     || CATALOG_ENTRIES.find(entry => entry.id.split('/').pop().toLowerCase() === id)
-    || findCatalogEntryByDisplayName(id)
+    || findCatalogEntryByDisplayName(id, provider)
     || null;
 }
 
@@ -208,6 +216,7 @@ function resolveChannelCatalogMetadata({
   availableModels = []
 } = {}) {
   const requestedIds = collectCatalogModelIds({
+    toolType,
     model,
     speedTestModel,
     allowedModels,
@@ -222,7 +231,7 @@ function resolveChannelCatalogMetadata({
   );
 
   const requestedEntries = requestedIds
-    .map(requestedId => ({ entry: findCatalogEntry(requestedId), requestedId }))
+    .map(requestedId => ({ entry: findCatalogEntry(requestedId, provider), requestedId }))
     .filter(({ entry }) => Boolean(entry))
     .filter(({ entry, requestedId }) => eligibleEntries.includes(entry) && Boolean(requestedId));
   const providerEntries = provider

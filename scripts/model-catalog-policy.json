@@ -5,6 +5,11 @@
     "openai": {
       "runtimeMode": "direct",
       "toolTypes": ["codex", "opencode", "omp"],
+      "defaultThinkingLevels": {
+        "gpt-6-luna": "medium",
+        "gpt-6.2-sol": "high",
+        "gpt-6.3-astra": "high"
+      },
       "modelPatterns": ["^(gpt-|o[134](?:-|$))"]
     },
     "anthropic": {

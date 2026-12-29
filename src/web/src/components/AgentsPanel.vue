@@ -85,7 +85,8 @@
       >
         <strong>{{ role.key }}</strong>
         <n-select
-          v-model:value="role.model"
+          :value="role.model"
+          @update:value="value => setOmpRoleModel(role, value)"
           :options="ompModelOptions"
           placeholder="请选择已启用渠道模型"
           filterable
@@ -95,11 +96,11 @@
         />
         <n-select
           v-model:value="role.thinkingLevel"
-          :options="ompThinkingOptions"
+          :options="ompThinkingOptions(role.model)"
           placeholder="跟随默认"
           clearable
           size="small"
-          :disabled="loadingOmpModelRoles || !!ompModelRolesLoadError || savingOmpModelRoles || !ompModelOptionValues.has(role.model)"
+          :disabled="loadingOmpModelRoles || !!ompModelRolesLoadError || savingOmpModelRoles || !ompModelOptionValues.has(role.model) || ompThinkingLevels[role.model]?.length === 0"
         />
       </div>
     </div>
@@ -196,6 +197,7 @@
     <!-- 创建/编辑弹窗 -->
     <AgentFormModal
       :visible="showCreateModal"
+      :omp-thinking-levels="ompThinkingLevels"
       @update:visible="handleModalVisibleChange"
       :agent="editingAgent"
       :project-path="projectPath"
@@ -276,6 +278,7 @@ const togglingKeys = ref({})
 const ompModelRoleDefinitions = ref([])
 const originalOmpModelRoles = ref('')
 const ompModelOptions = ref([])
+const ompThinkingLevels = ref({})
 const ompUnavailableRoles = ref([])
 const ompModelOptionValues = computed(() => new Set(ompModelOptions.value.map(option => option.value)))
 const loadingOmpModelRoles = ref(false)
@@ -292,8 +295,19 @@ const supportsFallbackChains = computed(() => byCapability('proxy').map(platform
 const OMP_MODEL_ROLE_KEYS = [
   'default', 'smol', 'slow', 'plan', 'commit', 'vision', 'designer', 'task', 'advisor', 'tiny'
 ]
-const OMP_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-const ompThinkingOptions = OMP_THINKING_LEVELS.map(level => ({ label: level, value: level }))
+const OMP_DEFAULT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+function ompThinkingOptions(model) {
+  const levels = ompThinkingLevels.value[model] || OMP_DEFAULT_LEVELS
+  return levels.map(level => ({ label: level, value: level }))
+}
+
+function setOmpRoleModel(role, value) {
+  role.model = value
+  if (role.thinkingLevel && !ompThinkingOptions(value).some(option => option.value === role.thinkingLevel)) {
+    role.thinkingLevel = ''
+  }
+}
 
 function ompModelRolesPayload() {
   return Object.fromEntries(ompModelRoleDefinitions.value.map(role => [role.key, {
@@ -304,6 +318,11 @@ function ompModelRolesPayload() {
 
 function applyOmpModelRoleSettings(data = {}) {
   const roles = data.roles && typeof data.roles === 'object' ? data.roles : {}
+  const levels = { ...data.thinkingLevelsByModel }
+  for (const [key, role] of Object.entries(roles)) {
+    if (levels[role?.model]) levels[`@${key}`] = levels[role.model]
+  }
+  ompThinkingLevels.value = levels
   ompModelRoleDefinitions.value = OMP_MODEL_ROLE_KEYS.map(key => ({
     key,
     model: typeof roles[key]?.model === 'string' ? roles[key].model : '',

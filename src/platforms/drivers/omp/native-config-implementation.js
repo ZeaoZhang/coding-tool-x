@@ -6,6 +6,7 @@ const yaml = require('js-yaml');
 const { writeYamlFile } = require('../../../utils/native-config-patcher');
 const ompConfig = require('./config');
 const { prepareManagedOmpChannels } = require('./gateway-routing');
+const { applyOmpPersistentThinking } = require('./model-thinking');
 const { MODEL_METADATA, MODEL_ALIASES } = require('../../../config/model-metadata');
 const {
   MODEL_METADATA_MODES,
@@ -191,8 +192,16 @@ function writeFileAtomic(filePath, content) {
   }
 }
 
+function channelProviderApi(channel) {
+  return normalizeProviderApi(channel.providerApi || channel.api || channel.wireApi || channel.providerConfig?.api, {
+    gatewaySourceType: channel.gatewaySourceType
+  });
+}
+
 function normalizeModels(channel = {}, options = {}) {
   const models = [];
+  const providerId = options.providerId || normalizeProviderId(channel.providerKey || channel.provider);
+  const providerApi = channelProviderApi(channel);
   const catalogIndex = options.catalogIndex instanceof Map ? options.catalogIndex : new Map();
   const defaultMode = MODEL_METADATA_MODES.includes(channel.modelMetadataMode)
     ? channel.modelMetadataMode
@@ -218,7 +227,7 @@ function normalizeModels(channel = {}, options = {}) {
       options.warnings.push(...resolved.warnings.map(message => `${id}: ${message}`));
     }
     const entry = resolved.spec;
-    if (entry) models.push(entry);
+    if (entry) models.push(applyOmpPersistentThinking(entry, providerId, providerApi, resolved.metadataMode));
   };
 
   if (Array.isArray(channel.models)) {
@@ -354,7 +363,7 @@ function buildProviderEntry(channel = {}, options = {}) {
     const providerName = channel.providerKey || channel.provider || channel.name || channel.id || 'provider';
     options.warnings.push(...normalizedProvider.warnings.map(message => `${providerName}: ${message}`));
   }
-  let models = normalizeModels(channel, { catalogIndex, warnings: options.warnings });
+  let models = normalizeModels(channel, { catalogIndex, providerId: options.providerId, warnings: options.warnings });
   if (channel._ompGatewayRoute) {
     models = models.map((model) => {
       const sanitized = { ...model };
@@ -366,9 +375,7 @@ function buildProviderEntry(channel = {}, options = {}) {
   const entry = compactObject({
     ...normalizedProvider.config,
     baseUrl: String(channel.baseUrl || providerConfig.baseUrl || '').trim(),
-    api: normalizeProviderApi(channel.providerApi || channel.api || channel.wireApi || providerConfig.api, {
-      gatewaySourceType: channel.gatewaySourceType
-    }),
+    api: channelProviderApi(channel),
     models
   });
 
@@ -727,7 +734,8 @@ function buildManagedModelsConfig(channels = [], baseConfig = readModelsConfig()
 
   (direct ? sortChannelsStable(enabledChannels) : enabledChannels)
     .forEach((channel) => {
-      next.providers[getConfiguredProviderId(channel, options)] = buildProviderEntry(channel, options);
+      const providerId = getConfiguredProviderId(channel, options);
+      next.providers[providerId] = buildProviderEntry(channel, { ...options, providerId });
     });
 
   return next;

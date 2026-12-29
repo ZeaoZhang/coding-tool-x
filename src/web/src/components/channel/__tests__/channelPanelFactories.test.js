@@ -753,6 +753,80 @@ describe('channel panel model catalogs', () => {
     }))
   })
 
+  it('upgrades saved OMP catalog rows without undoing custom limits, costs or effort choices', async () => {
+    const config = channelPanelFactories.omp()
+    const channel = {
+      id: 'existing-omp',
+      providerKey: 'openai_pro',
+      model: 'gpt-6.3-astra:max',
+      models: [
+        {
+          id: 'gpt-6.3-astra', provider: 'openai', sourceId: 'openai/gpt-6.3-astra', toolTypes: ['omp'],
+          limit: { context: 64000, output: 8000 }, pricing: { input: 1, output: 2, cacheRead: 0, cacheCreation: 3 },
+          reasoning: true, reasoningLevels: ['off', 'auto', 'low', 'max'], compat: { supportsStore: false }
+        },
+        { id: 'gpt-6-luna', reasoning: false },
+        { id: 'local', thinking: { mode: 'effort', efforts: ['high'], defaultLevel: 'high' } }
+      ]
+    }
+    const form = config.mapChannelToForm(channel)
+    const thinking = { mode: 'effort', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultLevel: 'high' }
+    fetchOmpCatalogMetadata.mockResolvedValue({
+      models: [
+        { id: 'gpt-6.3-astra', contextWindow: 1050000, maxTokens: 128000, reasoning: true, thinking },
+        { id: 'gpt-6-luna', reasoning: true, thinking },
+        { id: 'gpt-6.2-sol', reasoning: true, thinking }
+      ],
+      warnings: []
+    })
+    await config.fetchModelMetadataForChannel(form)
+    const models = JSON.parse(form.modelDefinitionsJson)
+    expect(models).toEqual([
+      {
+        id: 'gpt-6.3-astra', contextWindow: 64000, maxTokens: 8000,
+        cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 3 },
+        reasoning: true, thinking: { mode: 'effort', efforts: ['low', 'max'] }, compat: { supportsStore: false }
+      },
+      { id: 'gpt-6-luna', reasoning: false },
+      { id: 'gpt-6.2-sol', reasoning: true, thinking },
+      channel.models[2]
+    ])
+    expect(form.model).toBe('gpt-6.3-astra:max')
+    await config.api.update(channel, form)
+    expect(updateOmpChannel).toHaveBeenCalledWith(channel.id, expect.objectContaining({ models }))
+  })
+
+  it('refreshes the previous Astra effort list for Codex while keeping the selector and explicit defaults', async () => {
+    const config = channelPanelFactories.omp()
+    const id = 'gpt-6.3-astra'
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max']
+    const form = config.mapChannelToForm({
+      providerKey: 'openai-codex', providerApi: 'openai-codex-responses',
+      model: id + ':persistent', allowedModels: [id],
+      models: [{ id, reasoning: true, thinking: { mode: 'effort', efforts, defaultLevel: 'medium' } }]
+    })
+    fetchOmpCatalogMetadata.mockResolvedValue({
+      models: [{ id, reasoning: true, thinking: { mode: 'effort', efforts: [...efforts, 'persistent'], defaultLevel: 'high' } }]
+    })
+    await config.fetchModelMetadataForChannel(form)
+    expect(fetchOmpCatalogMetadata).toHaveBeenCalledWith('openai-codex', expect.objectContaining({
+      providerApi: 'openai-codex-responses'
+    }))
+    expect(JSON.parse(form.modelDefinitionsJson)).toEqual([{
+      id, reasoning: true, thinking: { mode: 'effort', efforts: [...efforts, 'persistent'], defaultLevel: 'medium' }
+    }])
+    expect(form.model).toBe(id + ':persistent')
+    form.modelDefinitionsJson = JSON.stringify([{ id: id + ':persistent', reasoningLevels: ['low', 'persistent'] }])
+    await config.fetchModelMetadataForChannel(form)
+    expect(JSON.parse(form.modelDefinitionsJson)).toEqual([{
+      id, reasoning: true, thinking: { mode: 'effort', efforts: ['low', 'persistent'] }
+    }])
+    const field = config.formSections.flatMap(section => section.fields).find(item => item.type === 'model-definitions')
+    expect(field.validate(JSON.stringify([{
+      id, thinking: { mode: 'effort', efforts: ['high', 'persistent'], defaultLevel: 'persistent' }
+    }]))).toContain('defaultLevel')
+  })
+
   it('autofills DSH and OpenCode metadata from the offline catalog', async () => {
     fetchChannelCatalogMetadata.mockImplementation((platform, payload) => Promise.resolve({
       models: [{

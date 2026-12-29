@@ -7,6 +7,8 @@ const {
   writeOmpSettingsAtomic
 } = require('./config');
 const { getPlatformCatalog } = require('../../../server/services/platform-catalog');
+const { THINKING_EFFORT_LEVELS, splitModelSelector } = require('../../../server/services/model-definition-schema');
+const { getOmpSelectorEfforts } = require('./model-thinking');
 const {
   getChannelConfiguredProviderId
 } = require('./native-config-implementation');
@@ -24,14 +26,7 @@ const OMP_MODEL_ROLE_KEYS = Object.freeze([
   'tiny'
 ]);
 
-const OMP_THINKING_LEVELS = new Set([
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max'
-]);
+const OMP_THINKING_LEVELS = new Set(THINKING_EFFORT_LEVELS);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -39,13 +34,10 @@ function isPlainObject(value) {
 
 function parseModelRoleSelector(value) {
   const selector = typeof value === 'string' ? value.trim() : '';
-  const suffix = selector.match(/:(minimal|low|medium|high|xhigh|max)$/i);
-  if (!suffix) return { model: selector, thinkingLevel: '' };
-
-  return {
-    model: selector.slice(0, -suffix[0].length),
-    thinkingLevel: suffix[1].toLowerCase()
-  };
+  const { modelId, thinkingLevel } = splitModelSelector(selector);
+  return OMP_THINKING_LEVELS.has(thinkingLevel)
+    ? { model: modelId, thinkingLevel }
+    : { model: selector, thinkingLevel: '' };
 }
 
 function normalizeProviderId(value = '') {
@@ -72,7 +64,7 @@ function readEnabledOmpChannels() {
 
 function modelIdFromConfig(value) {
   const candidate = typeof value === 'string' ? value : (value?.id || value?.name || '');
-  return String(candidate || '').trim().replace(/:(minimal|low|medium|high|xhigh|max|off)$/i, '');
+  return splitModelSelector(candidate).modelId;
 }
 
 function uniqueModelIds(values = []) {
@@ -177,6 +169,9 @@ function readOmpModelRoleSettings() {
   return {
     roles,
     modelOptions,
+    thinkingLevelsByModel: Object.fromEntries(modelOptions
+      .map(selector => [selector, getOmpSelectorEfforts(selector, modelsConfig)])
+      .filter(([, levels]) => levels !== undefined)),
     unavailableRoles: Object.fromEntries(Object.entries(roles)
       .filter(([, role]) => role.model && !optionSet.has(role.model))
       .map(([key]) => [key, true]))
@@ -191,10 +186,8 @@ function updateOmpModelRoleSettings(input) {
   const settings = readOmpSettingsStrict();
   const modelRoles = isPlainObject(settings.modelRoles) ? { ...settings.modelRoles } : {};
   const currentModelRoles = isPlainObject(settings.modelRoles) ? settings.modelRoles : {};
-  const modelOptions = new Set(collectModelOptions(
-    readYamlFile(getOmpPaths().modelsYml, {}),
-    readEnabledOmpChannels()
-  ));
+  const modelsConfig = readYamlFile(getOmpPaths().modelsYml, {});
+  const modelOptions = new Set(collectModelOptions(modelsConfig, readEnabledOmpChannels()));
   for (const [key, role] of Object.entries(input)) {
     if (!OMP_MODEL_ROLE_KEYS.includes(key)) {
       throw new Error(`roles.${key} is not a supported OMP model role`);
@@ -228,6 +221,10 @@ function updateOmpModelRoleSettings(input) {
     const currentSelector = String(currentModelRoles[key] || '').trim();
     if (!modelOptions.has(parsed.model) && nextSelector !== currentSelector) {
       throw new Error(`roles.${key}.model must use a model from an enabled OMP channel`);
+    }
+    if (thinkingLevel === 'persistent' && nextSelector !== currentSelector
+        && !getOmpSelectorEfforts(parsed.model, modelsConfig)?.includes('persistent')) {
+      throw new Error(`roles.${key}.thinkingLevel persistent 仅适用于已启用持久模式的 Codex Astra 模型`);
     }
     modelRoles[key] = nextSelector;
   }

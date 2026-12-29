@@ -127,6 +127,37 @@ describe('model catalog synchronizer contract', () => {
     });
   });
 
+  test('reads Models.dev effort options independently from toggles and budget controls', () => {
+    const payload = structuredClone(source);
+    payload.openai.models['gpt-5.5'].reasoning_options = [
+      { type: 'toggle' },
+      { type: 'effort', values: ['none', 'max', 'low', 'medium', 'off', 'auto', 'max'] },
+      { type: 'budget_tokens', max: 8192 }
+    ];
+    payload.deepseek.models['deepseek-v4-pro'].reasoning_options = [{ type: 'toggle' }];
+    const previousSnapshot = { models: {
+      'gpt-5.5': { thinking: { mode: 'effort', efforts: ['medium', 'high'], defaultLevel: 'medium' } }
+    } };
+    const { snapshot } = buildSnapshot(payload, { policy, previousSnapshot });
+    expect(snapshot.models['gpt-5.5'].thinking).toEqual({
+      mode: 'effort', efforts: ['low', 'medium', 'max'], defaultLevel: 'medium'
+    });
+    expect(snapshot.models['deepseek/deepseek-v4-pro']).not.toHaveProperty('thinking');
+    payload.openai.models['gpt-5.5'].reasoning_options[1].values = ['low', 'max'];
+    const refreshed = buildSnapshot(payload, { policy, previousSnapshot: snapshot });
+    expect(refreshed.snapshot.models['gpt-5.5'].thinking).toEqual({ mode: 'effort', efforts: ['low', 'max'] });
+  });
+
+  test('retains max for legacy sources without re-enabling explicitly disabled reasoning', () => {
+    const payload = structuredClone(source);
+    payload.openai.models['gpt-5.5'].reasoning_effort = ['low', 'max'];
+    const { snapshot } = buildSnapshot(payload, { policy });
+    expect(snapshot.models['gpt-5.5'].thinking).toEqual({ mode: 'effort', efforts: ['low', 'max'] });
+    payload.openai.models['gpt-5.5'].reasoning = false;
+    expect(buildSnapshot(payload, { policy, previousSnapshot: snapshot }).snapshot.models['gpt-5.5'])
+      .not.toHaveProperty('thinking');
+  });
+
   test('excludes non-text and unpriced entries and reports them', () => {
     const result = buildSnapshot(source, {
       policy,

@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 
 const policy = require('./model-catalog-policy.json');
+const { normalizeThinkingEfforts } = require('../src/server/services/model-definition-schema');
 
 const SOURCE_URL = 'https://models.dev/api.json';
 const SNAPSHOT_PATH = path.join(__dirname, '..', 'src', 'config', 'model-metadata.json');
@@ -12,7 +13,6 @@ const REPORT_PATH = process.env.MODEL_CATALOG_REPORT_PATH
   || path.join(os.tmpdir(), 'model-catalog-sync-report.md');
 const FETCH_TIMEOUT_MS = 30_000;
 const NATIVE_TOOL_TYPES = ['claude', 'codex', 'gemini'];
-const SUPPORTED_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const EXPIRED_STATUSES = new Set(['deprecated', 'expired']);
 const KNOWN_COST_FIELDS = new Set(['input', 'output', 'cache_read', 'cache_write']);
 
@@ -108,12 +108,21 @@ function getModalities(model) {
 }
 
 function getEfforts(model) {
-  const candidate = model.reasoning_effort ?? model.reasoning_efforts ?? model.reasoningEffort;
-  const values = Array.isArray(candidate) ? candidate : [candidate];
-  const efforts = [...new Set(values
-    .map(value => normalizeString(value).toLowerCase())
-    .filter(value => SUPPORTED_EFFORTS.has(value)))];
-  return efforts;
+  const option = Array.isArray(model.reasoning_options)
+    ? model.reasoning_options.find(item => item?.type === 'effort' && Array.isArray(item.values))
+    : undefined;
+  const candidate = option?.values ?? model.reasoning_effort ?? model.reasoning_efforts
+    ?? model.reasoningEffort ?? model.reasoningLevels;
+  return normalizeThinkingEfforts(Array.isArray(candidate) ? candidate : [candidate]);
+}
+
+function thinkingMode(providerId, modelId) {
+  // Models.dev calls these controls "effort" even on native non-OpenAI APIs.
+  if (providerId === 'google') return 'google-level';
+  if (providerId === 'anthropic') {
+    return /^claude-opus-4-5(?:-|$)/.test(modelId) ? 'anthropic-budget-effort' : 'anthropic-adaptive';
+  }
+  return 'effort';
 }
 
 function getIgnoredCostFields(cost) {
@@ -186,11 +195,13 @@ function normalizeModel(providerId, rule, model, rawModelId, warnings) {
   if (typeof model.reasoning === 'boolean') output.reasoning = model.reasoning;
   if (modalities.input.length > 0) output.input = modalities.input;
   if (typeof model.tool_call === 'boolean') output.supportsTools = model.tool_call;
-  if (efforts.length > 0) {
+  if (efforts.length > 0 && model.reasoning !== false) {
     output.thinking = {
-      mode: 'effort',
+      mode: thinkingMode(providerId, modelId),
       efforts
     };
+    const defaultLevel = rule.defaultThinkingLevels?.[modelId];
+    if (efforts.includes(defaultLevel)) output.thinking.defaultLevel = defaultLevel;
   }
   if (isFiniteNumber(cost.cache_read) && cost.cache_read >= 0) {
     output.pricing.cacheRead = cost.cache_read;
@@ -220,16 +231,21 @@ function modelIsEqual(left, right) {
 
 const LEGACY_RUNTIME_FIELDS = ['reasoning', 'thinking', 'input', 'supportsTools'];
 
-function preserveLegacyRuntimeFields(metadata, previousModels, runtimeId) {
+function preserveLegacyRuntimeFields(metadata, previousModels, runtimeId, source) {
   const previousId = Object.keys(previousModels || {}).find(id => id.toLowerCase() === runtimeId.toLowerCase());
   const previous = previousId ? previousModels[previousId] : null;
   if (!isPlainObject(previous)) return metadata;
 
   const result = { ...metadata };
   for (const field of LEGACY_RUNTIME_FIELDS) {
+    if (field === 'thinking' && (result.reasoning === false || Array.isArray(source.reasoning_options))) continue;
     if (result[field] === undefined && previous[field] !== undefined) {
       result[field] = clone(previous[field]);
     }
+  }
+  const previousDefault = previous.thinking?.defaultLevel;
+  if (result.thinking?.efforts?.includes(previousDefault) && !result.thinking.defaultLevel) {
+    result.thinking.defaultLevel = previousDefault;
   }
   return result;
 }
@@ -412,7 +428,7 @@ function buildSnapshot(payload, {
         throw new Error(`duplicate runtime model id: ${record.runtimeId} from ${existingSource} and ${record.sourceId}`);
       }
       runtimeSources.set(record.runtimeId.toLowerCase(), record.sourceId);
-      record.metadata = preserveLegacyRuntimeFields(record.metadata, previousModels, record.runtimeId);
+      record.metadata = preserveLegacyRuntimeFields(record.metadata, previousModels, record.runtimeId, model);
       selectedRecords.push(record);
       selectedModels[record.runtimeId] = record.metadata;
     }
