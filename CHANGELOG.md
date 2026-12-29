@@ -105,6 +105,13 @@
 - **测速模型用户配置持久化** - 自定义测速模型写入用户配置并在重载时回填；包内 `src/config/model-metadata.json` 保持只读，旧配置按静态 metadata/catalog fallback 兼容。
 - **Claude Hooks 路由兼容** - 保留 `/api/claude/hooks*` 与 `/api/hooks` 的既有语义，避免 Claude root alias 截获通用通知设置接口。
 
+## [3.9.22-261229] - 2026-12-29
+
+### Fixed
+- **OMP 模型 Metadata** - 渠道自动获取和保存时使用原生 `contextWindow`、`maxTokens`、`cost` 和 `thinking.efforts`，兼容已有 `reasoningLevels`。Luna 默认使用 `medium`，Sol 和 Astra 默认使用 `high`。
+- **OMP 模型角色** - 按模型显示可用思考强度。使用原生 `openai-codex` 和 `openai-codex-responses` 的 GPT-6.3 Astra 支持手动选择 `persistent`。自定义渠道和代理保留常规档位。
+- **同名模型匹配** - 多个服务商提供同名版本时，优先取指定服务商的元数据。未指定时可识别唯一的原厂记录，避免混用不同服务商的价格。
+
 ## [3.6.7] - 2026-05-16
 
 ### Added
